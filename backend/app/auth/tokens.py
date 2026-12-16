@@ -19,6 +19,8 @@ from ..config import settings
 
 _ALGORITHM = "HS256"
 _ACCESS_TYPE = "access"
+_SELECT_TYPE = "select"
+SELECTION_TOKEN_MINUTES = 5
 
 
 def new_opaque_token() -> str:
@@ -38,31 +40,61 @@ class InvalidAccessToken(Exception):
 class AccessClaims:
     user_id: uuid.UUID
     tenant_id: uuid.UUID
+    issued_at: datetime
 
 
-def create_access_token(user_id: uuid.UUID, tenant_id: uuid.UUID, now: datetime | None = None) -> str:
+def _encode(claims: dict, typ: str, minutes: int, now: datetime | None) -> str:
     now = now or datetime.now(UTC)
     claims = {
-        "sub": str(user_id),
-        "tid": str(tenant_id),
-        "typ": _ACCESS_TYPE,
-        "iat": now,
-        "exp": now + timedelta(minutes=settings.access_token_minutes),
+        **claims,
+        "typ": typ,
+        # A float, not a datetime: PyJWT would truncate a datetime to whole
+        # seconds, and the password_changed_at check needs sub-second precision.
+        "iat": now.timestamp(),
+        "exp": now + timedelta(minutes=minutes),
     }
     return jwt.encode(claims, settings.jwt_secret, algorithm=_ALGORITHM)
 
 
-def decode_access_token(token: str) -> AccessClaims:
+def _decode(token: str, typ: str, required: list[str]) -> dict:
     try:
         # algorithms is fixed, so a token claiming "none" or another algorithm is rejected.
         claims = jwt.decode(
             token,
             settings.jwt_secret,
             algorithms=[_ALGORITHM],
-            options={"require": ["sub", "tid", "typ", "iat", "exp"]},
+            options={"require": [*required, "typ", "iat", "exp"]},
         )
-        if claims["typ"] != _ACCESS_TYPE:
-            raise InvalidAccessToken("not an access token")
-        return AccessClaims(user_id=uuid.UUID(claims["sub"]), tenant_id=uuid.UUID(claims["tid"]))
-    except (jwt.PyJWTError, ValueError, TypeError) as exc:
+        if claims["typ"] != typ:
+            raise InvalidAccessToken(f"not a {typ} token")
+        claims["sub"] = uuid.UUID(claims["sub"])
+        claims["iat"] = datetime.fromtimestamp(claims["iat"], UTC)
+        return claims
+    except (jwt.PyJWTError, ValueError, TypeError, OverflowError) as exc:
         raise InvalidAccessToken(str(exc)) from exc
+
+
+def create_access_token(user_id: uuid.UUID, tenant_id: uuid.UUID, now: datetime | None = None) -> str:
+    return _encode({"sub": str(user_id), "tid": str(tenant_id)}, _ACCESS_TYPE, settings.access_token_minutes, now)
+
+
+def decode_access_token(token: str) -> AccessClaims:
+    claims = _decode(token, _ACCESS_TYPE, ["sub", "tid"])
+    try:
+        tenant_id = uuid.UUID(claims["tid"])
+    except (ValueError, TypeError, AttributeError) as exc:
+        raise InvalidAccessToken("bad tenant id") from exc
+    return AccessClaims(user_id=claims["sub"], tenant_id=tenant_id, issued_at=claims["iat"])
+
+
+def create_selection_token(user_id: uuid.UUID, now: datetime | None = None) -> str:
+    """Proves a correct password for a few minutes, so the user can pick a tenant.
+
+    It names no tenant and cannot be used as an access token.
+    """
+    return _encode({"sub": str(user_id)}, _SELECT_TYPE, SELECTION_TOKEN_MINUTES, now)
+
+
+def decode_selection_token(token: str) -> tuple[uuid.UUID, datetime]:
+    claims = _decode(token, _SELECT_TYPE, ["sub"])
+    return claims["sub"], claims["iat"]

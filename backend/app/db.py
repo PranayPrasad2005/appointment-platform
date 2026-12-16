@@ -42,3 +42,8 @@ def user_session(user_id: uuid.UUID, bind=None) -> Iterator[Session]:
     """One transaction for one user with no tenant: signup, password reset."""
     with scoped_session(user_id=user_id, bind=bind) as session:
         yield session
+
+
+def set_tenant(session: Session, tenant_id: uuid.UUID) -> None:
+    """Switch the current transaction to a tenant (signup creates one mid-transaction)."""
+    session.execute(text("SELECT set_config('app.tenant_id', :tid, true)"), {"tid": str(tenant_id)})

@@ -1,0 +1,51 @@
+"""The one place that turns a request into an authenticated user.
+
+Routes depend on current_user (any member) or require_role(...) (some roles).
+"""
+import uuid
+from dataclasses import dataclass
+
+from fastapi import Depends, HTTPException, status
+from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
+
+from . import service
+from .tokens import InvalidAccessToken, decode_access_token
+
+_bearer = HTTPBearer(auto_error=False)
+
+
+@dataclass(frozen=True)
+class CurrentUser:
+    user_id: uuid.UUID
+    tenant_id: uuid.UUID
+    role: str
+
+
+def _unauthorized(detail: str) -> HTTPException:
+    return HTTPException(status.HTTP_401_UNAUTHORIZED, detail=detail, headers={"WWW-Authenticate": "Bearer"})
+
+
+def current_user(credentials: HTTPAuthorizationCredentials | None = Depends(_bearer)) -> CurrentUser:
+    if credentials is None:
+        raise _unauthorized("not authenticated")
+    try:
+        claims = decode_access_token(credentials.credentials)
+    except InvalidAccessToken:
+        raise _unauthorized("invalid or expired token") from None
+
+    membership = service.load_membership(claims.user_id, claims.tenant_id)
+    if membership is None:
+        raise _unauthorized("no longer a member of this tenant")
+    # A password change ends every session issued before it.
+    if claims.issued_at < membership.password_changed_at:
+        raise _unauthorized("token issued before the last password change")
+    return CurrentUser(user_id=claims.user_id, tenant_id=claims.tenant_id, role=membership.role)
+
+
+def require_role(*roles: str):
+    def check(user: CurrentUser = Depends(current_user)) -> CurrentUser:
+        if user.role not in roles:
+            raise HTTPException(status.HTTP_403_FORBIDDEN, detail="not allowed for your role")
+        return user
+
+    return check

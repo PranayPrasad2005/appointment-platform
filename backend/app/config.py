@@ -11,6 +11,8 @@ class Settings(BaseSettings):
     migrate_database_url: str = "postgresql+psycopg://owner:owner_password@localhost:5432/platform"
     redis_url: str = "redis://localhost:6379/0"
     environment: str = "development"
+    # The web app; links in emails point here.
+    app_base_url: str = "http://localhost:3000"
 
     # Signs access tokens (HS256). At least 32 bytes; a fixed default only in development.
     jwt_secret: str = DEV_JWT_SECRET

@@ -1,3 +1,4 @@
+import json
 import os
 import pathlib
 import subprocess
@@ -11,8 +12,12 @@ ROOT = pathlib.Path(__file__).resolve().parents[2]
 OWNER_URL = os.environ.get("TEST_OWNER_URL", "postgresql+psycopg://postgres@localhost:5432/platform_test")
 APP_URL = os.environ.get("TEST_APP_URL", "postgresql+psycopg://app_user:app_password@localhost:5432/platform_test")
 
+# Database 15 keeps test jobs away from development data in database 0.
+REDIS_URL = os.environ.get("TEST_REDIS_URL", "redis://localhost:6379/15")
+
 os.environ["DATABASE_URL"] = APP_URL
 os.environ["MIGRATE_DATABASE_URL"] = OWNER_URL
+os.environ["REDIS_URL"] = REDIS_URL
 
 
 @pytest.fixture(scope="session")
@@ -84,3 +89,17 @@ def add_member(app_engine):
             )
 
     return _add
+
+
+@pytest.fixture()
+def email_jobs():
+    """Empty the email queue now; call the result to get the jobs queued since."""
+    from app.queue import EMAIL_QUEUE, redis_client
+
+    redis_client().delete(EMAIL_QUEUE)
+
+    def _jobs():
+        # LPUSH adds to the left, so reverse for oldest first.
+        return [json.loads(j) for j in reversed(redis_client().lrange(EMAIL_QUEUE, 0, -1))]
+
+    return _jobs

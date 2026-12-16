@@ -43,9 +43,18 @@ jobs:
           --health-interval 5s
           --health-timeout 5s
           --health-retries 10
+      redis:
+        image: redis:7
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
     env:
       TEST_OWNER_URL: postgresql+psycopg://owner:owner_password@localhost:5432/platform_test
       TEST_APP_URL: postgresql+psycopg://app_user:app_password@localhost:5432/platform_test
+      TEST_REDIS_URL: redis://localhost:6379/15
     defaults:
       run:
         working-directory: backend

@@ -97,7 +97,7 @@ def test_access_token_round_trip():
 def test_access_token_lasts_fifteen_minutes():
     token = create_access_token(uuid.uuid4(), uuid.uuid4())
     raw = jwt.decode(token, settings.jwt_secret, algorithms=["HS256"])
-    assert raw["exp"] - raw["iat"] == 15 * 60
+    assert abs(raw["exp"] - raw["iat"] - 15 * 60) < 1  # exp is whole seconds, iat is not
 
 
 def test_expired_access_token_is_rejected():

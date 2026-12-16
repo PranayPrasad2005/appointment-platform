@@ -1,0 +1,62 @@
+"""Request and response bodies for /auth."""
+import uuid
+from typing import Literal
+
+from pydantic import BaseModel, EmailStr, Field
+
+# 128 caps the work one request can force on Argon2; 10 is the minimum length.
+Password = Field(min_length=10, max_length=128)
+
+
+class SignupIn(BaseModel):
+    email: EmailStr
+    password: str = Password
+    business_name: str = Field(min_length=1, max_length=100)
+
+
+class SignupOut(BaseModel):
+    """Identical for new and already-registered emails."""
+
+    detail: str = "Check your email to continue."
+
+
+class LoginIn(BaseModel):
+    email: EmailStr
+    # No minimum here: a wrong short password must get the same 401 as any other.
+    password: str = Field(max_length=128)
+
+
+class SelectTenantIn(BaseModel):
+    selection_token: str
+    tenant_id: uuid.UUID
+
+
+class TenantOut(BaseModel):
+    id: uuid.UUID
+    name: str
+    role: str
+
+
+class SessionOut(BaseModel):
+    """Logged in to one tenant. The refresh token travels only in its cookie."""
+
+    status: Literal["authenticated"] = "authenticated"
+    access_token: str
+    token_type: Literal["bearer"] = "bearer"
+    expires_in: int
+    tenant: TenantOut
+
+
+class TenantChoiceOut(BaseModel):
+    """Correct password, several tenants: pick one with POST /auth/select-tenant."""
+
+    status: Literal["select_tenant"] = "select_tenant"
+    selection_token: str
+    tenants: list[TenantOut]
+
+
+class MeOut(BaseModel):
+    user_id: uuid.UUID
+    email: str
+    email_verified: bool
+    tenant: TenantOut

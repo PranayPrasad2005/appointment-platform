@@ -41,3 +41,34 @@ def queue_account_exists_email(user_id: uuid.UUID, to: str) -> str:
             "context": {"reset_url": f"{settings.app_base_url}/forgot-password"},
         },
     )
+
+
+RESET_PASSWORD = "reset_password"
+PASSWORD_CHANGED = "password_changed"
+
+
+def queue_reset_email(user_id: uuid.UUID, to: str, token: str) -> str:
+    return enqueue(
+        EMAIL_QUEUE,
+        "email",
+        {
+            "template": RESET_PASSWORD,
+            "user_id": str(user_id),
+            "to": to,
+            "context": {"reset_url": f"{settings.app_base_url}/reset-password?token={token}"},
+        },
+    )
+
+
+def queue_password_changed_email(user_id: uuid.UUID, to: str) -> str:
+    """After a reset: tell the user, with a way to report it if it was not them."""
+    return enqueue(
+        EMAIL_QUEUE,
+        "email",
+        {
+            "template": PASSWORD_CHANGED,
+            "user_id": str(user_id),
+            "to": to,
+            "context": {"report_url": f"{settings.app_base_url}/account-security"},
+        },
+    )

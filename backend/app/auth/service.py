@@ -142,6 +142,10 @@ def change_password(session: Session, user_id: uuid.UUID, new_hash: str) -> None
         text("UPDATE users SET password_hash = :h, password_changed_at = :now WHERE id = :id"),
         {"h": new_hash, "now": now, "id": user_id},
     )
+    _revoke_all_refresh_tokens(session, user_id, now)
+
+
+def _revoke_all_refresh_tokens(session: Session, user_id: uuid.UUID, now: datetime) -> None:
     session.execute(
         text("UPDATE refresh_tokens SET revoked_at = :now WHERE user_id = :id AND revoked_at IS NULL"),
         {"now": now, "id": user_id},
@@ -246,4 +250,45 @@ def new_verification(user_id: uuid.UUID) -> tuple[str, str] | None:
         if row.email_verified_at is not None:
             return None
         return row.email, _insert_verify_token(s, user_id, row.email, datetime.now(UTC))
+
+
+def start_recovery(email: str) -> tuple[uuid.UUID, str] | None:
+    """A 30-minute reset token for the account with this email: (user id, raw token), or None."""
+    user_id, _ = find_login(email)
+    if user_id is None:
+        return None
+    with user_session(user_id) as s:
+        token = _insert_auth_token(
+            s, user_id, "reset", email.strip(), datetime.now(UTC) + timedelta(minutes=settings.reset_token_minutes)
+        )
+    return user_id, token
+
+
+def reset_password(token: str, new_hash: str) -> tuple[uuid.UUID, str] | None:
+    """Use a reset token: (user id, current email), or None if the link is not valid.
+
+    One transaction, as the token's user once it is consumed:
+    - the password changes only if the link went to the user's current email;
+    - email_verified_at is set if empty: opening the link proved control of that address;
+    - password_changed_at moves, so every access token issued before is refused;
+    - every refresh token is revoked.
+    """
+    now = datetime.now(UTC)
+    with scoped_session() as s:
+        row = _consume(s, token, "reset")
+        if row is None or row.email is None:
+            return None
+        set_user(s, row.user_id)
+        email = s.execute(
+            text(
+                "UPDATE users SET password_hash = :h, password_changed_at = :now, "
+                "email_verified_at = coalesce(email_verified_at, :now) "
+                "WHERE id = :u AND lower(email) = lower(:e) RETURNING email"
+            ),
+            {"h": new_hash, "now": now, "u": row.user_id, "e": row.email},
+        ).scalar_one_or_none()
+        if email is None:  # the address changed since the link was sent
+            return None
+        _revoke_all_refresh_tokens(s, row.user_id, now)
+    return row.user_id, email
 

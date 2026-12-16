@@ -12,14 +12,21 @@ from sqlalchemy import text
 from .. import ratelimit
 from ..config import settings
 from ..db import tenant_session
-from ..email.jobs import queue_account_exists_email, queue_verify_email
+from ..email.jobs import (
+    queue_account_exists_email,
+    queue_password_changed_email,
+    queue_reset_email,
+    queue_verify_email,
+)
 from . import limits, service
 from .deps import CurrentUser, current_user
 from .passwords import hash_password, needs_rehash, verify_password
 from .schemas import (
     DetailOut,
+    ForgotPasswordIn,
     LoginIn,
     MeOut,
+    ResetPasswordIn,
     SelectTenantIn,
     SessionOut,
     SignupIn,
@@ -227,4 +234,31 @@ def resend_verification(user: CurrentUser = Depends(current_user)) -> DetailOut:
         tenant = next(t for t in service.user_tenants(user.user_id) if t.id == user.tenant_id)
         queue_verify_email(user.user_id, email, token, tenant.name)
     return DetailOut(detail="If your email is not verified yet, a new link is on its way.")
+
+
+@router.post("/forgot-password", status_code=status.HTTP_202_ACCEPTED)
+def forgot_password(body: ForgotPasswordIn, request: Request) -> DetailOut:
+    """Same answer whether or not the account exists; a link is emailed only if it does."""
+    ratelimit.hit(limits.RECOVERY_PER_IP, _client_ip(request))
+    ratelimit.hit(limits.RECOVERY_PER_EMAIL, body.email)
+    started = service.start_recovery(body.email)
+    if started is not None:
+        user_id, token = started
+        queue_reset_email(user_id, body.email, token)
+    return DetailOut(detail="If an account exists for that email, a reset link is on its way.")
+
+
+@router.post("/reset-password", responses={400: {"description": "Unknown, expired or already used link"}})
+def reset_password(body: ResetPasswordIn) -> DetailOut:
+    """Set a new password from the emailed link. Ends every session; does not log in."""
+    new_hash = hash_password(body.password)  # before the token is consumed, so a slow hash cannot waste it
+    result = service.reset_password(body.token, new_hash)
+    if result is None:
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="invalid or expired link")
+    user_id, email = result
+    # Whoever was locked out by failed logins has now proved control of the email.
+    ratelimit.reset_all(limits.LOGIN_FAILURES_PER_PAIR, email)
+    ratelimit.reset(limits.LOGIN_FAILURES_PER_EMAIL, email)
+    queue_password_changed_email(user_id, email)
+    return DetailOut(detail="Password changed. Log in with your new password.")
 

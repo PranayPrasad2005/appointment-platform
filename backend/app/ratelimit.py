@@ -33,9 +33,19 @@ class RateLimited(Exception):
         self.retry_after = retry_after
 
 
-def _key(limit: Limit, identity: str) -> str:
-    digest = hashlib.sha256(identity.strip().lower().encode()).hexdigest()[:32]
-    return f"rl:{limit.name}:{digest}"
+# An identity is one value (an IP, an email) or a tuple such as (email, ip).
+# Each part is hashed separately, so every counter for one email can be found
+# by key prefix (reset_all) without storing the email itself.
+Identity = str | tuple[str, ...]
+
+
+def _digest(part: str) -> str:
+    return hashlib.sha256(part.strip().lower().encode()).hexdigest()[:32]
+
+
+def _key(limit: Limit, identity: Identity) -> str:
+    parts = identity if isinstance(identity, tuple) else (identity,)
+    return f"rl:{limit.name}:" + ":".join(_digest(p) for p in parts)
 
 
 def _retry_after(key: str, limit: Limit) -> int:
@@ -43,7 +53,7 @@ def _retry_after(key: str, limit: Limit) -> int:
     return ttl if ttl > 0 else limit.window
 
 
-def hit(limit: Limit, identity: str) -> None:
+def hit(limit: Limit, identity: Identity) -> None:
     """Count this event; raise RateLimited if it goes over the limit."""
     key = _key(limit, identity)
     try:
@@ -57,7 +67,7 @@ def hit(limit: Limit, identity: str) -> None:
         log.error("rate limit %s skipped: Redis unavailable", limit.name, exc_info=True)
 
 
-def check(limit: Limit, identity: str) -> None:
+def check(limit: Limit, identity: Identity) -> None:
     """Raise RateLimited if the limit is already used up, without counting."""
     key = _key(limit, identity)
     try:
@@ -68,7 +78,7 @@ def check(limit: Limit, identity: str) -> None:
         log.error("rate limit %s skipped: Redis unavailable", limit.name, exc_info=True)
 
 
-def record(limit: Limit, identity: str) -> None:
+def record(limit: Limit, identity: Identity) -> None:
     """Count an event (for example a failed login) without checking."""
     try:
         hit(limit, identity)
@@ -76,9 +86,19 @@ def record(limit: Limit, identity: str) -> None:
         pass
 
 
-def reset(limit: Limit, identity: str) -> None:
+def reset(limit: Limit, identity: Identity) -> None:
     try:
         redis_client().delete(_key(limit, identity))
+    except redis.RedisError:
+        log.error("rate limit %s reset skipped: Redis unavailable", limit.name, exc_info=True)
+
+
+def reset_all(limit: Limit, first_part: str) -> None:
+    """Clear every counter of a tuple identity that starts with first_part (e.g. one email, all IPs)."""
+    try:
+        keys = list(redis_client().scan_iter(f"rl:{limit.name}:{_digest(first_part)}:*"))
+        if keys:
+            redis_client().delete(*keys)
     except redis.RedisError:
         log.error("rate limit %s reset skipped: Redis unavailable", limit.name, exc_info=True)
 

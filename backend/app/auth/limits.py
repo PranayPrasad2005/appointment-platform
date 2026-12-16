@@ -6,8 +6,9 @@ never reveals whether an account exists.
 from ..ratelimit import Limit
 
 
-def pair(email: str, ip: str) -> str:
-    return f"{email.strip().lower()}|{ip}"
+def pair(email: str, ip: str) -> tuple[str, str]:
+    """Email first, so ratelimit.reset_all(LOGIN_FAILURES_PER_PAIR, email) finds every IP's counter."""
+    return (email, ip)
 
 
 # Login: every attempt counts against the IP. Failures count twice:

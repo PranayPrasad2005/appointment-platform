@@ -28,6 +28,15 @@ class DetailOut(BaseModel):
     detail: str
 
 
+class ForgotPasswordIn(BaseModel):
+    email: EmailStr
+
+
+class ResetPasswordIn(BaseModel):
+    token: str = Field(max_length=200)
+    password: str = Password
+
+
 class LoginIn(BaseModel):
     email: EmailStr
     # No minimum here: a wrong short password must get the same 401 as any other.

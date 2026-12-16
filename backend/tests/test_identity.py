@@ -9,7 +9,13 @@ from sqlalchemy.exc import DBAPIError
 
 from app.db import scoped_session, tenant_session, user_session
 
-AUTH_FUNCTIONS = {"auth_find_user", "auth_user_tenants", "auth_consume_token", "auth_rotate_refresh"}
+AUTH_FUNCTIONS = {
+    "auth_find_user",
+    "auth_user_tenants",
+    "auth_consume_token",
+    "auth_rotate_refresh",
+    "auth_revoke_refresh",
+}
 
 
 def new_hash():
@@ -52,6 +58,15 @@ def rotate(engine, token_hash, new):
         return s.execute(
             text("SELECT * FROM auth_rotate_refresh(:h, :n, now() + interval '1 day')"), {"h": token_hash, "n": new}
         ).all()
+
+
+def age_rotation(owner_engine, token_hash, seconds=11):
+    """Pretend the token was rotated `seconds` ago (outside the 10-second grace window)."""
+    with owner_engine.begin() as c:
+        c.execute(
+            text("UPDATE refresh_tokens SET rotated_at = rotated_at - make_interval(secs => :s) WHERE token_hash = :h"),
+            {"s": seconds, "h": token_hash},
+        )
 
 
 def revoked(owner_engine, token_hash):
@@ -248,7 +263,7 @@ def test_rotate_refresh_replaces_token(app_engine, owner_engine, make_tenant, ma
     t, u = make_tenant(), make_user()
     add_member(t, u)
     old, new = add_refresh_token(app_engine, t, u), new_hash()
-    assert rotate(app_engine, old, new) == [(u, t)]
+    assert rotate(app_engine, old, new) == [(u, t, "rotated")]
     assert revoked(owner_engine, old) is True
     assert revoked(owner_engine, new) is False
 
@@ -263,6 +278,7 @@ def test_reused_refresh_token_revokes_all_of_that_users_tokens(
     other_session = add_refresh_token(app_engine, t, u)
     bystander_token = add_refresh_token(app_engine, t, bystander)
     rotate(app_engine, old, new)
+    age_rotation(owner_engine, old)  # outside the grace window
 
     replay = new_hash()
     assert rotate(app_engine, old, replay) == []
@@ -292,3 +308,91 @@ def test_refresh_tokens_visible_only_to_their_user(app_engine, make_tenant, make
         assert s.execute(text("SELECT count(*) FROM refresh_tokens")).scalar_one() == 0
     with tenant_session(t, user_id=u, bind=app_engine) as s:
         assert s.execute(text("SELECT count(*) FROM refresh_tokens")).scalar_one() == 1
+
+
+def test_reuse_within_grace_window_is_in_progress_and_revokes_nothing(
+    app_engine, owner_engine, make_tenant, make_user, add_member
+):
+    t, u = make_tenant(), make_user()
+    add_member(t, u)
+    old, new = add_refresh_token(app_engine, t, u), new_hash()
+    other_session = add_refresh_token(app_engine, t, u)
+    rotate(app_engine, old, new)
+
+    second = new_hash()
+    assert rotate(app_engine, old, second) == [(None, None, "in_progress")]
+    assert revoked(owner_engine, new) is False
+    assert revoked(owner_engine, other_session) is False
+    assert revoked(owner_engine, second) is None  # never inserted
+
+
+def test_concurrent_rotation_gives_one_rotation_and_one_in_progress(
+    app_engine, owner_engine, make_tenant, make_user, add_member
+):
+    """Two requests with the same token at the same moment: the second waits
+    for the first's row lock, then sees the fresh rotation."""
+    t, u = make_tenant(), make_user()
+    add_member(t, u)
+    old, first_new, second_new = add_refresh_token(app_engine, t, u), new_hash(), new_hash()
+    second_result = {}
+
+    def second_request():
+        second_result["rows"] = rotate(app_engine, old, second_new)
+
+    with app_engine.connect() as first:
+        tx = first.begin()
+        rows = first.execute(
+            text("SELECT * FROM auth_rotate_refresh(:h, :n, now() + interval '1 day')"), {"h": old, "n": first_new}
+        ).all()
+        assert rows == [(u, t, "rotated")]
+        worker = threading.Thread(target=second_request)
+        worker.start()
+        deadline = time.monotonic() + 5
+        with owner_engine.connect() as watch:
+            while True:
+                waiting = watch.execute(
+                    text(
+                        "SELECT count(*) FROM pg_stat_activity "
+                        "WHERE wait_event_type = 'Lock' AND query LIKE '%auth_rotate_refresh%'"
+                    )
+                ).scalar_one()
+                watch.rollback()
+                if waiting:
+                    break
+                assert time.monotonic() < deadline, "second request never blocked"
+                time.sleep(0.05)
+        tx.commit()
+    worker.join(timeout=5)
+    assert not worker.is_alive()
+    assert second_result["rows"] == [(None, None, "in_progress")]
+    assert revoked(owner_engine, first_new) is False
+
+
+def test_reusing_a_logged_out_token_counts_as_replay(app_engine, owner_engine, make_tenant, make_user, add_member):
+    """Revoked by logout, not by rotation: no grace window applies."""
+    t, u = make_tenant(), make_user()
+    add_member(t, u)
+    logged_out, other_session = add_refresh_token(app_engine, t, u), add_refresh_token(app_engine, t, u)
+    with scoped_session(bind=app_engine) as s:
+        s.execute(text("SELECT auth_revoke_refresh(:h)"), {"h": logged_out})
+    assert rotate(app_engine, logged_out, new_hash()) == []
+    assert revoked(owner_engine, other_session) is True
+
+
+def test_revoke_refresh_revokes_only_that_token_and_is_idempotent(
+    app_engine, owner_engine, make_tenant, make_user, add_member
+):
+    t, u = make_tenant(), make_user()
+    add_member(t, u)
+    target, other = add_refresh_token(app_engine, t, u), add_refresh_token(app_engine, t, u)
+    with scoped_session(bind=app_engine) as s:
+        assert s.execute(text("SELECT auth_revoke_refresh(:h)"), {"h": target}).scalar_one() is None
+        s.execute(text("SELECT auth_revoke_refresh(:h)"), {"h": target})  # again: no error
+        s.execute(text("SELECT auth_revoke_refresh(:h)"), {"h": new_hash()})  # unknown: no error
+    assert revoked(owner_engine, target) is True
+    assert revoked(owner_engine, other) is False
+    with owner_engine.connect() as c:
+        rotated = c.execute(
+            text("SELECT rotated_at FROM refresh_tokens WHERE token_hash = :h"), {"h": target}
+        ).scalar_one()
+    assert rotated is None  # logout is not a rotation

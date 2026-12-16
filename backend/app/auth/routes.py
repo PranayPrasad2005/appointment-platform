@@ -1,11 +1,12 @@
-"""/auth routes: signup, login, tenant selection, and who-am-I.
+"""/auth routes: signup, login, tenant selection, refresh, logout and who-am-I.
 
 Handlers are plain def functions: FastAPI runs them in a thread pool, so the
 ~50-100 ms Argon2 work does not block the event loop.
 """
 import uuid
 
-from fastapi import APIRouter, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Cookie, Depends, HTTPException, Response, status
+from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
 from ..config import settings
@@ -22,22 +23,43 @@ router = APIRouter(prefix="/auth", tags=["auth"])
 REFRESH_COOKIE = "refresh_token"
 
 
-def _start_session(response: Response, user_id: uuid.UUID, tenant: TenantOut) -> SessionOut:
-    """Access token in the body; refresh token only in an HttpOnly cookie."""
+def _set_refresh_cookie(response: Response, token: str) -> None:
     response.set_cookie(
         REFRESH_COOKIE,
-        service.issue_refresh_token(user_id, tenant.id),
+        token,
         max_age=settings.refresh_token_days * 24 * 3600,
         httponly=True,  # page JavaScript cannot read it, so XSS cannot steal it
         secure=settings.environment != "development",  # HTTPS only outside local development
         samesite="strict",  # never sent on requests started by other sites
         path="/auth",  # sent only to the auth endpoints that need it
     )
+
+
+def _clear_refresh_cookie(response: Response) -> None:
+    response.delete_cookie(
+        REFRESH_COOKIE, path="/auth", httponly=True, secure=settings.environment != "development", samesite="strict"
+    )
+
+
+def _session_out(user_id: uuid.UUID, tenant: TenantOut) -> SessionOut:
     return SessionOut(
         access_token=create_access_token(user_id, tenant.id),
         expires_in=settings.access_token_minutes * 60,
         tenant=tenant,
     )
+
+
+def _start_session(response: Response, user_id: uuid.UUID, tenant: TenantOut) -> SessionOut:
+    """Access token in the body; refresh token only in an HttpOnly cookie."""
+    _set_refresh_cookie(response, service.issue_refresh_token(user_id, tenant.id))
+    return _session_out(user_id, tenant)
+
+
+def _refresh_rejected() -> JSONResponse:
+    # A JSONResponse, not HTTPException, so the cookie deletion is sent along.
+    response = JSONResponse({"detail": "invalid or expired refresh token"}, status_code=status.HTTP_401_UNAUTHORIZED)
+    _clear_refresh_cookie(response)
+    return response
 
 
 @router.post("/signup", status_code=status.HTTP_202_ACCEPTED)
@@ -107,3 +129,46 @@ def me(user: CurrentUser = Depends(current_user)) -> MeOut:
         email_verified=row.verified,
         tenant=TenantOut(id=user.tenant_id, name=row.name, role=user.role),
     )
+
+
+@router.post(
+    "/refresh",
+    responses={
+        401: {"description": "Missing, expired, revoked or replayed refresh token"},
+        409: {"description": 'Rotated moments ago by a parallel request: {"code": "refresh_in_progress"}'},
+    },
+)
+def refresh(response: Response, refresh_token: str | None = Cookie(default=None)) -> SessionOut:
+    """New access token and new refresh token; the old refresh token stops working.
+
+    An already-used refresh token revokes all of that user's sessions (it was
+    replayed, so it may be stolen), except within 10 seconds of its rotation:
+    then it is a parallel request from the same client and gets a 409.
+    """
+    if not refresh_token:
+        return _refresh_rejected()
+    rotated = service.rotate_refresh_token(refresh_token)  # commits, even when nothing comes back
+    if rotated == service.IN_PROGRESS:
+        # Leave the cookie alone: the parallel request is setting the new one.
+        # The client retries with that cookie or uses that request's tokens.
+        return JSONResponse({"code": "refresh_in_progress"}, status_code=status.HTTP_409_CONFLICT)
+    if rotated is None:
+        return _refresh_rejected()
+    tenant = next((t for t in service.user_tenants(rotated.user_id) if t.id == rotated.tenant_id), None)
+    if tenant is None:  # the membership was removed after the token was issued
+        return _refresh_rejected()
+    _set_refresh_cookie(response, rotated.token)
+    return _session_out(rotated.user_id, tenant)
+
+
+@router.post("/logout", status_code=status.HTTP_204_NO_CONTENT)
+def logout(response: Response, refresh_token: str | None = Cookie(default=None)) -> None:
+    """Revoke this session's refresh token and delete the cookie. Needs only the cookie.
+
+    Always 204, also for a missing, unknown or already revoked token. The
+    access token stays valid until it expires (at most 15 minutes); the client
+    discards it.
+    """
+    if refresh_token:
+        service.revoke_refresh_token(refresh_token)
+    _clear_refresh_cookie(response)

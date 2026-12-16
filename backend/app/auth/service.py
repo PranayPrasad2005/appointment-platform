@@ -150,3 +150,46 @@ def change_password(session: Session, user_id: uuid.UUID, new_hash: str) -> None
         text("UPDATE refresh_tokens SET revoked_at = :now WHERE user_id = :id AND revoked_at IS NULL"),
         {"now": now, "id": user_id},
     )
+
+
+IN_PROGRESS = "in_progress"
+
+
+@dataclass(frozen=True)
+class Rotated:
+    token: str
+    user_id: uuid.UUID
+    tenant_id: uuid.UUID
+
+
+def rotate_refresh_token(old_token: str) -> Rotated | str | None:
+    """Swap a refresh token for a new one.
+
+    Rotated: success. IN_PROGRESS: this token was rotated in the last 10
+    seconds, most likely by a parallel request from the same client; nothing
+    was revoked. None: unknown, expired, or replayed. On a replay
+    auth_rotate_refresh has revoked all of that user's refresh tokens, and that
+    must be committed, so the transaction always commits here and the caller
+    rejects the request only afterwards.
+    """
+    new_token = new_opaque_token()
+    with scoped_session() as s:
+        row = s.execute(
+            text("SELECT user_id, tenant_id, outcome FROM auth_rotate_refresh(:old, :new, :exp)"),
+            {
+                "old": hash_token(old_token),
+                "new": hash_token(new_token),
+                "exp": datetime.now(UTC) + timedelta(days=settings.refresh_token_days),
+            },
+        ).first()
+    if row is None:
+        return None
+    if row.outcome == IN_PROGRESS:
+        return IN_PROGRESS
+    return Rotated(token=new_token, user_id=row.user_id, tenant_id=row.tenant_id)
+
+
+def revoke_refresh_token(token: str) -> None:
+    """Logout from the cookie alone. Revokes that one token; idempotent."""
+    with scoped_session() as s:
+        s.execute(text("SELECT auth_revoke_refresh(:h)"), {"h": hash_token(token)})

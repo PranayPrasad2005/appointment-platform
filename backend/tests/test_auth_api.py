@@ -1,5 +1,6 @@
 """Signup, login, tenant selection and current_user, through the HTTP API."""
 import statistics
+import threading
 import time
 import uuid
 
@@ -400,3 +401,194 @@ def test_require_role_allows_listed_roles_only(owner_engine, two_tenant_user):
     with TestClient(probe) as c:
         assert c.get("/owners-only", headers=bearer(create_access_token(uid, a))).json() == {"role": "owner"}
         assert c.get("/owners-only", headers=bearer(create_access_token(uid, b))).status_code == 403
+
+
+# --- refresh and logout -----------------------------------------------------
+
+def refresh_cookie(client):
+    return client.cookies.get(routes.REFRESH_COOKIE, path="/auth")
+
+
+def refresh_with(client, token):
+    """Present exactly this refresh token, whatever the client's jar holds."""
+    client.cookies.clear()
+    return client.post("/auth/refresh", headers={"Cookie": f"{routes.REFRESH_COOKIE}={token}"})
+
+
+def active_refresh_tokens(owner_engine, uid):
+    with owner_engine.connect() as c:
+        return c.execute(
+            text("SELECT count(*) FROM refresh_tokens WHERE user_id = :u AND revoked_at IS NULL"), {"u": uid}
+        ).scalar_one()
+
+
+def age_rotation(owner_engine, token, seconds=11):
+    """Pretend the token was rotated `seconds` ago."""
+    with owner_engine.begin() as c:
+        c.execute(
+            text("UPDATE refresh_tokens SET rotated_at = rotated_at - make_interval(secs => :s) WHERE token_hash = :h"),
+            {"s": seconds, "h": hash_token(token)},
+        )
+
+
+def cookie_deleted(response):
+    header = response.headers.get("set-cookie", "").lower()
+    return f"{routes.REFRESH_COOKIE}=" in header and "max-age=0" in header and "path=/auth" in header
+
+
+def test_refresh_rotates_both_tokens(client, owner_engine):
+    email = new_email()
+    first = register(client, email=email)
+    old = refresh_cookie(client)
+
+    r = client.post("/auth/refresh")
+    assert r.status_code == 200
+    body = r.json()
+    new = refresh_cookie(client)
+    assert new and new != old
+    assert body["tenant"] == first["tenant"]
+    assert client.get("/auth/me", headers=bearer(body["access_token"])).status_code == 200
+
+    with owner_engine.connect() as c:
+        rows = dict(c.execute(
+            text("SELECT token_hash, revoked_at IS NOT NULL FROM refresh_tokens WHERE user_id = :u"),
+            {"u": user_id_of(email, owner_engine)},
+        ).all())
+    assert rows == {hash_token(old): True, hash_token(new): False}
+
+
+def test_refresh_without_cookie_or_with_unknown_token_is_rejected(client):
+    assert client.post("/auth/refresh").status_code == 401
+    r = refresh_with(client, "not-a-real-token")
+    assert r.status_code == 401
+    assert cookie_deleted(r)
+
+
+def test_replayed_refresh_token_revokes_every_session_of_the_user(client, owner_engine):
+    email = new_email()
+    register(client, email=email)
+    uid = user_id_of(email, owner_engine)
+    stolen = refresh_cookie(client)
+    login(client, email)  # a second session, e.g. another device
+    assert client.post("/auth/refresh").status_code == 200  # rotates that session
+    assert refresh_with(client, stolen).status_code == 200  # legitimate first use of the first session
+    current = refresh_cookie(client)
+
+    age_rotation(owner_engine, stolen)  # more than 10 seconds later: outside the grace window
+    replay = refresh_with(client, stolen)  # the old token again: replay
+    assert replay.status_code == 401
+    assert cookie_deleted(replay)
+    # The revocation was committed although the function returned no row.
+    assert active_refresh_tokens(owner_engine, uid) == 0
+    assert refresh_with(client, current).status_code == 401
+
+
+def test_expired_refresh_token_is_rejected(client, owner_engine):
+    register(client)
+    token = refresh_cookie(client)
+    with owner_engine.begin() as c:
+        c.execute(
+            text("UPDATE refresh_tokens SET expires_at = now() - interval '1 second' WHERE token_hash = :h"),
+            {"h": hash_token(token)},
+        )
+    assert refresh_with(client, token).status_code == 401
+
+
+def test_refresh_keeps_the_selected_tenant(client, two_tenant_user):
+    email, _, _, b = two_tenant_user
+    selection = login(client, email).json()["selection_token"]
+    client.post("/auth/select-tenant", json={"selection_token": selection, "tenant_id": str(b)})
+    body = client.post("/auth/refresh").json()
+    assert body["tenant"]["id"] == str(b)
+    assert body["tenant"]["role"] == "staff"
+
+
+def test_refresh_fails_after_password_change(client, owner_engine, app_engine):
+    email = new_email()
+    register(client, email=email)
+    uid = user_id_of(email, owner_engine)
+    with user_session(uid, bind=app_engine) as s:
+        change_password(s, uid, hash_password("a brand new password"))
+    assert client.post("/auth/refresh").status_code == 401
+
+
+def test_refresh_fails_after_membership_removed(client, owner_engine, app_engine):
+    email = new_email()
+    body = register(client, email=email)
+    with tenant_session(uuid.UUID(body["tenant"]["id"]), bind=app_engine) as s:
+        s.execute(text("DELETE FROM memberships WHERE user_id = :u"), {"u": user_id_of(email, owner_engine)})
+    assert client.post("/auth/refresh").status_code == 401
+
+
+def test_concurrent_refresh_inside_window_gives_one_200_and_one_409_without_revocation(client, owner_engine):
+    email = new_email()
+    register(client, email=email)
+    uid = user_id_of(email, owner_engine)
+    token = refresh_cookie(client)
+    login(client, email)  # another device, which must stay logged in
+    other_device = refresh_cookie(client)
+
+    barrier = threading.Barrier(2)
+    responses = []
+
+    def tab():
+        with TestClient(app, base_url="https://testserver") as c:  # one client per browser tab
+            barrier.wait()
+            responses.append(c.post("/auth/refresh", headers={"Cookie": f"{routes.REFRESH_COOKIE}={token}"}))
+
+    tabs = [threading.Thread(target=tab) for _ in range(2)]
+    for t in tabs:
+        t.start()
+    for t in tabs:
+        t.join(timeout=10)
+
+    ok = [r for r in responses if r.status_code == 200]
+    in_progress = [r for r in responses if r.status_code == 409]
+    assert len(ok) == 1 and len(in_progress) == 1, [r.status_code for r in responses]
+    assert in_progress[0].json() == {"code": "refresh_in_progress"}
+    assert "set-cookie" not in in_progress[0].headers  # the winner's new cookie is not clobbered
+    # Nothing revoked: the winner's new token and the other device both still work.
+    assert active_refresh_tokens(owner_engine, uid) == 2
+    winner = next(c.value for c in ok[0].cookies.jar if c.name == routes.REFRESH_COOKIE)
+    assert refresh_with(client, winner).status_code == 200
+    assert refresh_with(client, other_device).status_code == 200
+
+
+def test_logout_needs_only_the_cookie(client, owner_engine):
+    register(client)
+    token = refresh_cookie(client)
+    r = client.post("/auth/logout")  # no Authorization header
+    assert r.status_code == 204
+    assert cookie_deleted(r)
+    with owner_engine.connect() as c:
+        assert c.execute(
+            text("SELECT revoked_at IS NOT NULL FROM refresh_tokens WHERE token_hash = :h"), {"h": hash_token(token)}
+        ).scalar_one()
+
+
+def test_logged_out_token_cannot_refresh(client):
+    register(client)
+    token = refresh_cookie(client)
+    client.post("/auth/logout")
+    assert refresh_with(client, token).status_code == 401
+
+
+def test_logout_is_idempotent(client):
+    register(client)
+    token = refresh_cookie(client)
+    for _ in range(2):
+        client.cookies.clear()
+        r = client.post("/auth/logout", headers={"Cookie": f"{routes.REFRESH_COOKIE}={token}"})
+        assert r.status_code == 204
+    assert client.post("/auth/logout").status_code == 204  # no cookie at all
+    r = client.post("/auth/logout", headers={"Cookie": f"{routes.REFRESH_COOKIE}=unknown"})
+    assert r.status_code == 204
+
+
+def test_logout_ends_only_this_session(client):
+    email = new_email()
+    register(client, email=email)
+    other_device = refresh_cookie(client)
+    login(client, email)
+    client.post("/auth/logout")
+    assert refresh_with(client, other_device).status_code == 200

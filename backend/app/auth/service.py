@@ -15,7 +15,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from ..config import settings
-from ..db import scoped_session, set_tenant, tenant_session, user_session
+from ..db import scoped_session, set_tenant, set_user, tenant_session, user_session
 from .schemas import TenantOut
 from .tokens import hash_token, new_opaque_token
 
@@ -28,6 +28,7 @@ class EmailTaken(Exception):
 class Membership:
     role: str
     password_changed_at: datetime
+    email_verified: bool
 
 
 def _slug(name: str) -> str:
@@ -42,7 +43,6 @@ def create_account(email: str, password_hash: str, business_name: str) -> tuple[
     Raises EmailTaken, with nothing created, if the address is already registered.
     """
     user_id, tenant_id = uuid.uuid4(), uuid.uuid4()
-    verify_token = new_opaque_token()
     now = datetime.now(UTC)
     try:
         with user_session(user_id) as s:
@@ -54,13 +54,7 @@ def create_account(email: str, password_hash: str, business_name: str) -> tuple[
                 ),
                 {"id": user_id, "email": email.strip(), "h": password_hash, "now": now},
             )
-            s.execute(
-                text(
-                    "INSERT INTO auth_tokens (user_id, purpose, token_hash, expires_at) "
-                    "VALUES (:u, 'verify', :h, :exp)"
-                ),
-                {"u": user_id, "h": hash_token(verify_token), "exp": now + timedelta(hours=settings.verify_token_hours)},
-            )
+            verify_token = _insert_verify_token(s, user_id, email.strip(), now)
             # Then inside the new tenant (tenant_isolation policy on tenants and memberships).
             set_tenant(s, tenant_id)
             s.execute(
@@ -127,12 +121,14 @@ def load_membership(user_id: uuid.UUID, tenant_id: uuid.UUID) -> Membership | No
     with tenant_session(tenant_id, user_id=user_id) as s:
         row = s.execute(
             text(
-                "SELECT m.role, u.password_changed_at FROM memberships m "
-                "JOIN users u ON u.id = m.user_id WHERE m.user_id = :u"
+                "SELECT m.role, u.password_changed_at, u.email_verified_at IS NOT NULL AS email_verified "
+                "FROM memberships m JOIN users u ON u.id = m.user_id WHERE m.user_id = :u"
             ),
             {"u": user_id},
         ).first()
-    return Membership(role=row.role, password_changed_at=row.password_changed_at) if row else None
+    if row is None:
+        return None
+    return Membership(role=row.role, password_changed_at=row.password_changed_at, email_verified=row.email_verified)
 
 
 def change_password(session: Session, user_id: uuid.UUID, new_hash: str) -> None:
@@ -193,3 +189,61 @@ def revoke_refresh_token(token: str) -> None:
     """Logout from the cookie alone. Revokes that one token; idempotent."""
     with scoped_session() as s:
         s.execute(text("SELECT auth_revoke_refresh(:h)"), {"h": hash_token(token)})
+
+
+def _insert_auth_token(s: Session, user_id: uuid.UUID, purpose: str, email: str, expires_at: datetime) -> str:
+    """A reset or verification token for the link sent to `email`; only its hash is stored."""
+    token = new_opaque_token()
+    s.execute(
+        text(
+            "INSERT INTO auth_tokens (user_id, purpose, token_hash, email, expires_at) "
+            "VALUES (:u, :p, :h, :e, :exp)"
+        ),
+        {"u": user_id, "p": purpose, "h": hash_token(token), "e": email, "exp": expires_at},
+    )
+    return token
+
+
+def _insert_verify_token(s: Session, user_id: uuid.UUID, email: str, now: datetime) -> str:
+    return _insert_auth_token(s, user_id, "verify", email, now + timedelta(hours=settings.verify_token_hours))
+
+
+def _consume(s: Session, token: str, purpose: str):
+    """(user_id, email the link was sent to), or None. Single use, unexpired."""
+    return s.execute(
+        text("SELECT user_id, email FROM auth_consume_token(:h, :p)"), {"h": hash_token(token), "p": purpose}
+    ).first()
+
+
+def verify_email(token: str) -> bool:
+    """Consume a verification token and mark the email verified, if it is still the user's email.
+
+    One transaction: consuming the token, then (as that user) the update, whose
+    WHERE clause checks the address. A link sent to an address the user has
+    since changed verifies nothing.
+    """
+    with scoped_session() as s:
+        row = _consume(s, token, "verify")
+        if row is None or row.email is None:
+            return False
+        set_user(s, row.user_id)
+        result = s.execute(
+            text(
+                "UPDATE users SET email_verified_at = coalesce(email_verified_at, now()) "
+                "WHERE id = :u AND lower(email) = lower(:e)"
+            ),
+            {"u": row.user_id, "e": row.email},
+        )
+        return result.rowcount == 1
+
+
+def new_verification(user_id: uuid.UUID) -> tuple[str, str] | None:
+    """A fresh verification token for an unverified user: (email, raw token), or None if verified."""
+    with user_session(user_id) as s:
+        row = s.execute(
+            text("SELECT email, email_verified_at FROM users WHERE id = :u"), {"u": user_id}
+        ).one()
+        if row.email_verified_at is not None:
+            return None
+        return row.email, _insert_verify_token(s, user_id, row.email, datetime.now(UTC))
+

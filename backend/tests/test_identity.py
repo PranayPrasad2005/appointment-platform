@@ -50,7 +50,9 @@ def add_refresh_token(engine, tenant_id, user_id, minutes=60):
 
 def consume(engine, token_hash, purpose):
     with scoped_session(bind=engine) as s:
-        return s.execute(text("SELECT auth_consume_token(:h, :p)"), {"h": token_hash, "p": purpose}).scalar_one()
+        return s.execute(
+            text("SELECT user_id FROM auth_consume_token(:h, :p)"), {"h": token_hash, "p": purpose}
+        ).scalar_one_or_none()
 
 
 def rotate(engine, token_hash, new):
@@ -232,7 +234,7 @@ def test_reset_token_single_use_under_concurrent_requests(app_engine, owner_engi
     with app_engine.connect() as first:
         tx = first.begin()
         # First request consumes the token but has not committed: it holds the row lock.
-        assert first.execute(text("SELECT auth_consume_token(:h, 'reset')"), {"h": h}).scalar_one() == u
+        assert first.execute(text("SELECT user_id FROM auth_consume_token(:h, 'reset')"), {"h": h}).scalar_one() == u
         worker = threading.Thread(target=second_request)
         worker.start()
         # Wait until the second request is really blocked on that lock.

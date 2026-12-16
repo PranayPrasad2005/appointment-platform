@@ -20,6 +20,14 @@ class SignupOut(BaseModel):
     detail: str = "Check your email to continue."
 
 
+class VerifyEmailIn(BaseModel):
+    token: str = Field(max_length=200)
+
+
+class DetailOut(BaseModel):
+    detail: str
+
+
 class LoginIn(BaseModel):
     email: EmailStr
     # No minimum here: a wrong short password must get the same 401 as any other.

@@ -1,6 +1,7 @@
 """The one place that turns a request into an authenticated user.
 
-Routes depend on current_user (any member) or require_role(...) (some roles).
+Routes depend on current_user (any member), require_role(...) (some roles) or
+require_verified_email (for actions that send to customers, from Phase 4).
 """
 import uuid
 from dataclasses import dataclass
@@ -19,6 +20,7 @@ class CurrentUser:
     user_id: uuid.UUID
     tenant_id: uuid.UUID
     role: str
+    email_verified: bool
 
 
 def _unauthorized(detail: str) -> HTTPException:
@@ -39,7 +41,12 @@ def current_user(credentials: HTTPAuthorizationCredentials | None = Depends(_bea
     # A password change ends every session issued before it.
     if claims.issued_at < membership.password_changed_at:
         raise _unauthorized("token issued before the last password change")
-    return CurrentUser(user_id=claims.user_id, tenant_id=claims.tenant_id, role=membership.role)
+    return CurrentUser(
+        user_id=claims.user_id,
+        tenant_id=claims.tenant_id,
+        role=membership.role,
+        email_verified=membership.email_verified,
+    )
 
 
 def require_role(*roles: str):
@@ -49,3 +56,11 @@ def require_role(*roles: str):
         return user
 
     return check
+
+
+def require_verified_email(user: CurrentUser = Depends(current_user)) -> CurrentUser:
+    """A tenant may send customer notifications only after its user verified their email."""
+    if not user.email_verified:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail="verify your email address first")
+    return user
+

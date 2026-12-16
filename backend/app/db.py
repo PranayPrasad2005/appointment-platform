@@ -47,3 +47,8 @@ def user_session(user_id: uuid.UUID, bind=None) -> Iterator[Session]:
 def set_tenant(session: Session, tenant_id: uuid.UUID) -> None:
     """Switch the current transaction to a tenant (signup creates one mid-transaction)."""
     session.execute(text("SELECT set_config('app.tenant_id', :tid, true)"), {"tid": str(tenant_id)})
+
+
+def set_user(session: Session, user_id: uuid.UUID) -> None:
+    """Act as a user for the rest of this transaction (after a token has proved who it is)."""
+    session.execute(text("SELECT set_config('app.user_id', :uid, true)"), {"uid": str(user_id)})

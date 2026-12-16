@@ -25,6 +25,9 @@ LOGIN_FAILURES_PER_EMAIL = Limit("login:email:fail", max=100, window=3600)
 SIGNUP_PER_IP = Limit("signup:ip", max=5, window=3600)
 SIGNUP_PER_EMAIL = Limit("signup:email", max=3, window=3600)
 
-# Password recovery (step 9) and resending verification (step 8).
+# Resending the verification email: per logged-in user.
+VERIFY_RESEND_PER_USER = Limit("verify:resend:user", max=3, window=3600)
+
+# Password recovery (step 9).
 RECOVERY_PER_IP = Limit("recovery:ip", max=5, window=3600)
 RECOVERY_PER_EMAIL = Limit("recovery:email", max=3, window=3600)

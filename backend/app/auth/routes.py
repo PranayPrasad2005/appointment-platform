@@ -16,7 +16,18 @@ from ..email.jobs import queue_account_exists_email, queue_verify_email
 from . import limits, service
 from .deps import CurrentUser, current_user
 from .passwords import hash_password, needs_rehash, verify_password
-from .schemas import LoginIn, MeOut, SelectTenantIn, SessionOut, SignupIn, SignupOut, TenantChoiceOut, TenantOut
+from .schemas import (
+    DetailOut,
+    LoginIn,
+    MeOut,
+    SelectTenantIn,
+    SessionOut,
+    SignupIn,
+    SignupOut,
+    TenantChoiceOut,
+    TenantOut,
+    VerifyEmailIn,
+)
 from .tokens import InvalidAccessToken, create_access_token, create_selection_token, decode_selection_token
 
 router = APIRouter(prefix="/auth", tags=["auth"])
@@ -192,3 +203,28 @@ def logout(response: Response, refresh_token: str | None = Cookie(default=None))
     if refresh_token:
         service.revoke_refresh_token(refresh_token)
     _clear_refresh_cookie(response)
+
+
+@router.post("/verify-email", responses={400: {"description": "Unknown, expired or already used link"}})
+def verify_email(body: VerifyEmailIn) -> DetailOut:
+    """Open the link from the verification email. Single use; does not log in.
+
+    Tokens are 32 random bytes, so guessing one is not feasible and this needs
+    no rate limit of its own.
+    """
+    if not service.verify_email(body.token):
+        raise HTTPException(status.HTTP_400_BAD_REQUEST, detail="invalid or expired link")
+    return DetailOut(detail="Email verified.")
+
+
+@router.post("/resend-verification", status_code=status.HTTP_202_ACCEPTED)
+def resend_verification(user: CurrentUser = Depends(current_user)) -> DetailOut:
+    """Send a new verification link to the logged-in user. Earlier links keep working until they expire."""
+    ratelimit.hit(limits.VERIFY_RESEND_PER_USER, str(user.user_id))
+    fresh = service.new_verification(user.user_id)
+    if fresh is not None:
+        email, token = fresh
+        tenant = next(t for t in service.user_tenants(user.user_id) if t.id == user.tenant_id)
+        queue_verify_email(user.user_id, email, token, tenant.name)
+    return DetailOut(detail="If your email is not verified yet, a new link is on its way.")
+

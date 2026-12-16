@@ -1,6 +1,4 @@
 """Cross-tenant tests: these must fail loudly if isolation ever breaks."""
-import uuid
-
 import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError

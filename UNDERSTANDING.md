@@ -13,6 +13,7 @@ Many businesses (tenants) share one database. The biggest risk is one business s
 | `app/db.py` | `tenant_session()`: opens a transaction and sets `app.tenant_id` | The single doorway to tenant data |
 | `app/main.py` | FastAPI app with health checks | Lets deployment tools and you see whether it is alive and connected |
 | `tests/test_tenant_isolation.py` | Tries to break isolation | If anyone weakens RLS later, these fail |
+| `.github/workflows/ci.yml` | On every push and pull request: lint, tests against a fresh PostgreSQL, and a Docker image build | A pull request that breaks tenant isolation or the build cannot go unnoticed |
 
 ## How a tenant-scoped query runs
 1. The API decides which tenant the request belongs to (later: from the logged-in user).

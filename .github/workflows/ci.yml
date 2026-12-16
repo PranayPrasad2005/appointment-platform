@@ -1,0 +1,66 @@
+name: CI
+
+on:
+  push:
+    branches: [main, master]
+  pull_request:
+
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
+
+permissions:
+  contents: read
+
+jobs:
+  lint:
+    runs-on: ubuntu-latest
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+      - run: pip install "ruff==0.17.7"
+      - run: ruff check .
+
+  test:
+    runs-on: ubuntu-latest
+    services:
+      # Same image and owner login as docker-compose.yml. The owner is a superuser
+      # here, which conftest.py needs to recreate platform_test and run roles.sql.
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: owner
+          POSTGRES_PASSWORD: owner_password
+          POSTGRES_DB: platform
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U owner -d platform"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    env:
+      TEST_OWNER_URL: postgresql+psycopg://owner:owner_password@localhost:5432/platform_test
+      TEST_APP_URL: postgresql+psycopg://app_user:app_password@localhost:5432/platform_test
+    defaults:
+      run:
+        working-directory: backend
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements.txt
+      - run: pip install -r requirements.txt
+      - run: pytest -q
+
+  docker-build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - run: docker build -t appointment-platform-api:ci backend

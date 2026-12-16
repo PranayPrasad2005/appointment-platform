@@ -1,16 +1,26 @@
 # Appointment Platform
 
-Phase 1 (foundation): FastAPI skeleton, PostgreSQL schema with row-level security, Docker Compose, CI.
+Multi-tenant appointment and customer-engagement platform. Design: `docs/design.md`.
+
+Done so far:
+- **Phase 1 (foundation):** FastAPI skeleton, PostgreSQL with row-level security, Docker Compose, CI.
+- **Phase 2 (auth and email):** global accounts with tenant memberships; signup, login (with tenant selection), refresh rotation, logout, email verification, password recovery; Argon2id; rate limits; a Redis-queued email worker with Resend and console providers.
 
 ## Run locally
-    cp .env.example .env
     docker compose up -d postgres redis
-    cd backend && pip install -r requirements.txt
-    alembic upgrade head        # uses MIGRATE_DATABASE_URL (owner)
-    uvicorn app.main:app --reload
+    cd backend
+    pip install -r requirements.txt
+    alembic upgrade head            # as the database owner
+    uvicorn app.main:app --reload   # terminal 1
+    python -m app.email.worker      # terminal 2: prints emails in development
+
+Step-by-step instructions for Windows, with expected output and common errors: `SETUP.md`. How it works and why: `UNDERSTANDING.md`.
 
 ## Tests
-Need a PostgreSQL superuser URL: `TEST_OWNER_URL=postgresql+psycopg://postgres:pw@localhost:5432/platform_test pytest -q`
+    TEST_OWNER_URL=postgresql+psycopg://owner:owner_password@localhost:5432/platform_test pytest -q
 
-## Tenant isolation rule
-The app connects as `app_user` (no RLS bypass). All tenant data access goes through `tenant_session(tenant_id)`.
+They need PostgreSQL and Redis running, and use Redis database 15.
+
+## Security rules in one line each
+- The app connects as `app_user`, which cannot bypass RLS; every query runs in a transaction that names its tenant and/or user.
+- Before login, the only way past RLS is the small set of `auth_*` functions, owned by the no-login role `auth_lookup`.

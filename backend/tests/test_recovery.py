@@ -1,4 +1,5 @@
 """Password recovery: forgot-password, reset-password, and what a reset ends or clears."""
+import json
 import threading
 import uuid
 
@@ -10,7 +11,9 @@ from app.auth import limits
 from app.auth.limits import LOGIN_FAILURES_PER_PAIR, RECOVERY_PER_EMAIL, RECOVERY_PER_IP
 from app.auth.tokens import hash_token, new_opaque_token
 from app.db import user_session
+from app.email.worker import EmailWorker
 from app.main import app
+from app.queue import EMAIL_QUEUE, redis_client
 from app.ratelimit import Limit
 
 PASSWORD = "correct horse battery"
@@ -52,13 +55,40 @@ def bearer(token):
     return {"Authorization": f"Bearer {token}"}
 
 
+class NoSend:
+    name = "test"
+
+    def send(self, message):
+        raise AssertionError("reset requests must not send anything themselves")
+
+
+def run_reset_requests():
+    """Do the worker's part: handle every queued password_reset_requested job. Returns the outcomes."""
+    worker, r, outcomes = EmailWorker(NoSend()), redis_client(), []
+    for raw in r.lrange(EMAIL_QUEUE, 0, -1):
+        if json.loads(raw)["kind"] == "password_reset_requested":
+            r.lrem(EMAIL_QUEUE, 1, raw)
+            outcomes.append(worker.process(raw))
+    return outcomes
+
+
 def reset_token(client, email, email_jobs):
-    """Request recovery and return the token from the queued reset email."""
-    before = len(email_jobs())
+    """Request recovery, let the worker handle it, and return the token from the queued reset email."""
     assert forgot(client, email).status_code == 202
-    (job,) = email_jobs()[before:]
-    assert job["payload"]["template"] == "reset_password"
+    assert run_reset_requests() == ["queued_reset"]
+    (job,) = [j for j in email_jobs() if j["payload"].get("template") == "reset_password"][-1:]
     return job["payload"]["context"]["reset_url"].split("token=", 1)[1]
+
+
+def reset_tokens_of(owner_engine, email):
+    with owner_engine.connect() as c:
+        return c.execute(
+            text(
+                "SELECT count(*) FROM auth_tokens t JOIN users u ON u.id = t.user_id "
+                "WHERE lower(u.email) = lower(:e) AND t.purpose = 'reset'"
+            ),
+            {"e": email},
+        ).scalar_one()
 
 
 def user_row(owner_engine, email):
@@ -71,15 +101,55 @@ def user_row(owner_engine, email):
 
 # --- forgot-password --------------------------------------------------------
 
-def test_forgot_password_same_answer_for_known_and_unknown_email(client, email_jobs):
-    email = new_email()
-    signup(client, email)
+def test_forgot_password_same_answer_and_same_job_for_known_and_unknown_email(client, email_jobs):
+    known_email, unknown_email = new_email(), new_email()
+    signup(client, known_email)
     before = len(email_jobs())
-    known, unknown = forgot(client, email), forgot(client, new_email())
+    known, unknown = forgot(client, known_email), forgot(client, unknown_email)
     assert known.status_code == unknown.status_code == 202
     assert known.json() == unknown.json() == {"detail": "If an account exists for that email, a reset link is on its way."}
-    (job,) = email_jobs()[before:]  # one email, for the known address only
+
+    jobs = email_jobs()[before:]
+    assert [(j["kind"], j["payload"]) for j in jobs] == [
+        ("password_reset_requested", {"email": known_email}),
+        ("password_reset_requested", {"email": unknown_email}),
+    ]
+    assert {frozenset(j) for j in jobs} == {frozenset(jobs[0])}  # same fields, nothing account-specific
+
+
+def test_endpoint_creates_no_token_the_worker_does(client, email_jobs, owner_engine):
+    email = new_email()
+    signup(client, email)
+    forgot(client, email)
+    assert reset_tokens_of(owner_engine, email) == 0  # the endpoint looked nothing up
+    assert run_reset_requests() == ["queued_reset"]
+    assert reset_tokens_of(owner_engine, email) == 1
+    (job,) = [j for j in email_jobs() if j["payload"].get("template") == "reset_password"]
     assert job["payload"]["to"] == email
+    assert job["payload"]["user_id"]
+
+
+def test_worker_does_nothing_for_an_unknown_address(client, email_jobs, owner_engine):
+    forgot(client, new_email())
+    before = len(email_jobs())
+    with owner_engine.connect() as c:
+        tokens_before = c.execute(text("SELECT count(*) FROM auth_tokens WHERE purpose = 'reset'")).scalar_one()
+    assert run_reset_requests() == ["no_account"]
+    with owner_engine.connect() as c:
+        assert c.execute(text("SELECT count(*) FROM auth_tokens WHERE purpose = 'reset'")).scalar_one() == tokens_before
+    assert len(email_jobs()) == before - 1  # the request was consumed and nothing was queued
+
+
+def test_a_reset_request_handled_twice_creates_one_token(client, email_jobs, owner_engine):
+    email = new_email()
+    signup(client, email)
+    forgot(client, email)
+    raw = next(r for r in redis_client().lrange(EMAIL_QUEUE, 0, -1) if "password_reset_requested" in r)
+    worker = EmailWorker(NoSend())
+    redis_client().lrem(EMAIL_QUEUE, 1, raw)
+    assert worker.process(raw) == "queued_reset"
+    assert worker.process(raw) == "skipped"  # delivered again, e.g. after a crash
+    assert reset_tokens_of(owner_engine, email) == 1
 
 
 def test_reset_token_is_hashed_single_address_and_lasts_30_minutes(client, email_jobs, owner_engine):

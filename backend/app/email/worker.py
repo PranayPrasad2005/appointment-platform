@@ -8,7 +8,11 @@ How a job moves (all Redis keys):
                           handled, so a crash mid-send leaves it here, and the next start puts it back.
   queue:email:delayed     failed jobs waiting for their retry time (a sorted set scored by due time).
   queue:email:dead        jobs that will not be retried: permanent errors, bad jobs, or 5 failed attempts.
-  email:done:<job id>     marks a job as sent (kept 7 days), so a job delivered twice is sent once.
+  email:done:<job id>     marks a job as handled (kept 7 days), so a job delivered twice runs once.
+
+Job kinds: "email" (render a template and send it) and "password_reset_requested"
+(look up the address; for an account, create a reset token and queue a
+reset_password email; for no account, do nothing).
   lock:email-worker       held by the one running worker (see WorkerLock).
 
 The job id is also sent to the provider as an idempotency key, which covers the
@@ -34,8 +38,10 @@ from datetime import UTC, datetime
 import redis
 from sqlalchemy import text
 
+from ..auth import service as auth_service
 from ..db import user_session
 from ..queue import EMAIL_QUEUE, redis_client
+from .jobs import PASSWORD_RESET_REQUESTED, queue_reset_email
 from .providers import EmailMessage, EmailProvider, PermanentEmailError, TransientEmailError, provider_from_settings
 from .render import TemplateError, render
 
@@ -152,7 +158,7 @@ class EmailWorker:
         if raw is None:
             return None
         try:
-            return self._handle(raw)
+            return self.process(raw)
         finally:
             self.r.lrem(PROCESSING, 1, raw)
 
@@ -200,7 +206,44 @@ class EmailWorker:
 
     # --- one job --------------------------------------------------------------
 
-    def _handle(self, raw: str) -> str:
+    def process(self, raw: str) -> str:
+        """Handle one raw job: sent, skipped, retry, dead, queued_reset or no_account."""
+        try:
+            kind = json.loads(raw).get("kind")
+        except (ValueError, AttributeError) as exc:
+            return self._dead({}, f"malformed job: {exc!r}")
+        if kind == PASSWORD_RESET_REQUESTED:
+            return self._reset_requested(raw)
+        return self._send_email(raw)
+
+    def _reset_requested(self, raw: str) -> str:
+        """Look the address up; for an account, create a reset token and queue the reset email.
+
+        The reset email is an ordinary email job, so it gets the same retries,
+        dead-lettering and auth_email_log row as every other email.
+        """
+        try:
+            job = json.loads(raw)
+            job_id, email = job["id"], job["payload"]["email"]
+        except (ValueError, KeyError, TypeError) as exc:
+            return self._dead({}, f"malformed job: {exc!r}")
+        if self.r.exists(DONE_PREFIX + job_id):
+            return "skipped"
+        try:
+            started = auth_service.start_recovery(email)
+            if started is not None:
+                user_id, token = started
+                queue_reset_email(user_id, email, token)
+        except Exception as exc:  # database or Redis trouble: retry like a failed send
+            log.exception("password reset request %s failed", job_id)
+            return self._retry_or_dead(job, repr(exc))
+        outcome = "queued_reset" if started is not None else "no_account"
+        self.r.set(DONE_PREFIX + job_id, outcome, ex=DONE_TTL)
+        # The outcome is not logged with the address: logs must not say which emails have accounts.
+        log.info("password reset request %s handled", job_id)
+        return outcome
+
+    def _send_email(self, raw: str) -> str:
         try:
             job = json.loads(raw)
             job_id = job["id"]
@@ -245,7 +288,9 @@ class EmailWorker:
         due = self.clock() + backoff_seconds(attempts, self.jitter)
         self.r.zadd(DELAYED, {json.dumps(job): due})
         log.warning("email job %s failed (attempt %d), retrying at %.0f: %s", job["id"], attempts, due, error)
-        self._record(uuid.UUID(job["payload"]["user_id"]), job, "retrying", attempts, error=error)
+        user_id = _job_user(job)
+        if user_id is not None:  # reset requests name an address, not a user
+            self._record(user_id, job, "retrying", attempts, error=error)
         return "retry"
 
     def _dead(self, job: dict, error: str) -> str:
@@ -254,6 +299,7 @@ class EmailWorker:
         payload = job.get("payload") or {}
         entry = {
             "id": job.get("id"),
+            "kind": job.get("kind"),
             "template": payload.get("template"),
             "to": payload.get("to"),
             "attempts": job.get("attempts", 0),
@@ -262,11 +308,9 @@ class EmailWorker:
         }
         self.r.lpush(DEAD, json.dumps(entry))
         log.error("email job %s dead-lettered: %s", entry["id"], error)
-        try:
-            user_id = uuid.UUID(payload["user_id"])
-        except (KeyError, TypeError, ValueError):
-            return "dead"  # a malformed job names no user to record it for
-        self._record(user_id, job, "dead", entry["attempts"], error=error)
+        user_id = _job_user(job)
+        if user_id is not None:  # malformed jobs and reset requests name no user
+            self._record(user_id, job, "dead", entry["attempts"], error=error)
         return "dead"
 
     def _record(
@@ -311,6 +355,13 @@ class EmailWorker:
                 )
         except Exception:
             log.exception("could not record email job %s in auth_email_log", job.get("id"))
+
+
+def _job_user(job: dict) -> uuid.UUID | None:
+    try:
+        return uuid.UUID(job["payload"]["user_id"])
+    except (KeyError, TypeError, ValueError):
+        return None
 
 
 def main() -> None:

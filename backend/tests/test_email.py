@@ -9,7 +9,7 @@ import httpx2
 import pytest
 
 from app.config import Settings
-from app.email.jobs import queue_account_exists_email, queue_verify_email
+from app.email.jobs import queue_account_exists_email, queue_reset_request, queue_verify_email
 from app.email.providers import (
     ConsoleProvider,
     EmailMessage,
@@ -503,3 +503,47 @@ def test_lock_of_a_dead_worker_expires():
     thread.join(timeout=5)
     assert result["code"] == 0
 
+
+
+# --- password_reset_requested jobs --------------------------------------------
+
+def test_reset_request_becomes_a_reset_email_end_to_end(make_user):
+    email = f"user-{uuid.uuid4().hex[:8]}@example.com"
+    make_user(email=email)
+    queue_reset_request(email)
+    provider = RecordingProvider()
+    worker = make_worker(provider)
+    assert worker.run_once(timeout=0.1) == "queued_reset"  # looked up, token created, email queued
+    assert worker.run_once(timeout=0.1) == "sent"
+    (message,) = provider.sent
+    assert message.to == email
+    assert message.subject == "Reset your password"
+    assert "/reset-password?token=" in message.text
+
+
+def test_reset_request_for_unknown_address_sends_nothing():
+    queue_reset_request("nobody-here@example.com")
+    provider = RecordingProvider()
+    worker = make_worker(provider)
+    assert worker.run_once(timeout=0.1) == "no_account"
+    assert worker.run_once(timeout=0.1) is None
+    assert provider.calls == 0
+
+
+def test_failed_reset_lookup_is_retried(monkeypatch):
+    from app.auth import service
+
+    def database_down(email):
+        raise RuntimeError("database unavailable")
+
+    monkeypatch.setattr(service, "start_recovery", database_down)
+    queue_reset_request("someone@example.com")
+    assert make_worker().run_once(timeout=0.1) == "retry"
+    ((job, _),) = delayed()
+    assert job["kind"] == "password_reset_requested" and job["attempts"] == 1
+
+
+def test_malformed_reset_request_is_dead_lettered():
+    enqueue(EMAIL_QUEUE, "password_reset_requested", {"no_email": True})
+    assert make_worker().run_once(timeout=0.1) == "dead"
+    assert dead_letters()[0]["error"].startswith("malformed job")

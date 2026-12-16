@@ -15,7 +15,7 @@ from ..db import tenant_session
 from ..email.jobs import (
     queue_account_exists_email,
     queue_password_changed_email,
-    queue_reset_email,
+    queue_reset_request,
     queue_verify_email,
 )
 from . import limits, service
@@ -238,13 +238,15 @@ def resend_verification(user: CurrentUser = Depends(current_user)) -> DetailOut:
 
 @router.post("/forgot-password", status_code=status.HTTP_202_ACCEPTED)
 def forgot_password(body: ForgotPasswordIn, request: Request) -> DetailOut:
-    """Same answer whether or not the account exists; a link is emailed only if it does."""
+    """Identical work for every address: rate limits, one queued job, 202.
+
+    No database lookup here, so neither the answer nor the response time says
+    whether an account exists. The email worker looks the address up and sends
+    a reset link only if it does.
+    """
     ratelimit.hit(limits.RECOVERY_PER_IP, _client_ip(request))
     ratelimit.hit(limits.RECOVERY_PER_EMAIL, body.email)
-    started = service.start_recovery(body.email)
-    if started is not None:
-        user_id, token = started
-        queue_reset_email(user_id, body.email, token)
+    queue_reset_request(body.email)
     return DetailOut(detail="If an account exists for that email, a reset link is on its way.")
 
 

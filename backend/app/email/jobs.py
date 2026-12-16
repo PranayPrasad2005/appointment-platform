@@ -72,3 +72,14 @@ def queue_password_changed_email(user_id: uuid.UUID, to: str) -> str:
             "context": {"report_url": f"{settings.app_base_url}/account-security"},
         },
     )
+
+
+# A job kind, not a template: the worker looks the address up and, only if an
+# account exists, creates the reset token and queues a reset_password email.
+# The API then does the same work for every address, so neither its answer nor
+# its timing reveals whether an account exists.
+PASSWORD_RESET_REQUESTED = "password_reset_requested"
+
+
+def queue_reset_request(email: str) -> str:
+    return enqueue(EMAIL_QUEUE, PASSWORD_RESET_REQUESTED, {"email": email})

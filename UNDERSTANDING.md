@@ -34,3 +34,8 @@ Many businesses (tenants) share one database. The biggest risk is one business s
 2. What would happen if `set_config` used `false` instead of `true`?
 3. Which test would catch a policy missing `WITH CHECK`?
 Answers: 1) they can bypass or ignore tenant rules; 2) the tenant id would stay on the connection and could leak into the next request; 3) `test_cannot_insert_row_for_another_tenant`.
+
+# Phase 2 (in progress): decisions to remember
+
+- **Single email worker until Phase 8.** On start, the worker puts back every job left in `queue:email:processing`. That is only safe when no other worker is in the middle of sending one. So the worker takes a Redis lock (`lock:email-worker`, 30-second TTL, renewed every 10 seconds) before it starts. A second worker logs an error and exits without touching the queue. To scale out, move to **Redis Streams consumer groups**. They track which consumer holds each message, so several workers can share the queue and reclaim each other's stuck messages safely.
+

@@ -95,6 +95,7 @@ def test_signup_new_email_creates_account_and_queues_verification(client, owner_
     token = url.split("token=", 1)[1]
 
     uid = user_id_of(email, owner_engine)
+    assert job["payload"]["user_id"] == str(uid)
     with owner_engine.connect() as c:
         stored = c.execute(
             text(
@@ -134,6 +135,7 @@ def test_signup_existing_email_creates_nothing_and_queues_account_exists(client,
     local, domain = email.upper().split("@")
     assert job["payload"] == {
         "template": "account_exists",
+        "user_id": str(uid),  # the existing account, so the worker can log it for that user
         "to": f"{local}@{domain.lower()}",  # as typed; EmailStr lowercases only the domain
         "context": {"reset_url": "http://localhost:3000/forgot-password"},
     }

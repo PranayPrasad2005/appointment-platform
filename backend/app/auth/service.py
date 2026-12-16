@@ -35,11 +35,11 @@ def _slug(name: str) -> str:
     return f"{base}-{secrets.token_hex(3)}"
 
 
-def create_account(email: str, password_hash: str, business_name: str) -> str:
+def create_account(email: str, password_hash: str, business_name: str) -> tuple[uuid.UUID, str]:
     """Signup: user, tenant, owner membership and a verification token, in one transaction.
 
-    Returns the raw verification token for the email. Raises EmailTaken, with
-    nothing created, if the address is already registered.
+    Returns the new user's id and the raw verification token for the email.
+    Raises EmailTaken, with nothing created, if the address is already registered.
     """
     user_id, tenant_id = uuid.uuid4(), uuid.uuid4()
     verify_token = new_opaque_token()
@@ -75,7 +75,7 @@ def create_account(email: str, password_hash: str, business_name: str) -> str:
         if isinstance(exc.orig, pg_errors.UniqueViolation) and exc.orig.diag.constraint_name == "users_email_lower":
             raise EmailTaken from exc
         raise
-    return verify_token
+    return user_id, verify_token
 
 
 def find_login(email: str) -> tuple[uuid.UUID | None, str | None]:

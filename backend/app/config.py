@@ -21,12 +21,23 @@ class Settings(BaseSettings):
     reset_token_minutes: int = 30
     verify_token_hours: int = 48
 
+    # Email: "console" prints messages (development); "resend" sends them.
+    email_provider: str = "console"
+    resend_api_key: str = ""
+    email_from: str = "Appointment Platform <no-reply@localhost>"
+
     @model_validator(mode="after")
-    def _real_secret_outside_development(self) -> "Settings":
+    def _check(self) -> "Settings":
         if self.environment != "development" and self.jwt_secret == DEV_JWT_SECRET:
             raise ValueError("JWT_SECRET must be set outside development")
         if len(self.jwt_secret.encode()) < 32:
             raise ValueError("JWT_SECRET must be at least 32 bytes")
+        if self.email_provider not in ("console", "resend"):
+            raise ValueError("EMAIL_PROVIDER must be console or resend")
+        if self.email_provider == "console" and self.environment != "development":
+            raise ValueError("EMAIL_PROVIDER=console only in development: emails would never be sent")
+        if self.email_provider == "resend" and not self.resend_api_key:
+            raise ValueError("RESEND_API_KEY must be set when EMAIL_PROVIDER=resend")
         return self
 
 

@@ -1,0 +1,10 @@
+Subject: Confirm your email address
+
+Hello,
+
+Thanks for creating $business_name on Appointment Platform.
+
+Confirm your email address by opening this link:
+$verify_url
+
+The link works for 48 hours. If you did not sign up, ignore this email and nothing will happen.

@@ -2,7 +2,7 @@
 
 Multi-tenant appointment and customer-engagement platform: web dashboard, WhatsApp chat and voice agents, n8n workflows, email.
 Full design: `docs/design.md` (read the relevant section before starting a phase). Build order: the 8 phases in its roadmap.
-Current state: Phase 1 (foundation) done. Phase 2 (auth and email) in progress: global identity (0002), signup/login/tenant selection (0003), refresh rotation with grace window and logout (0004) done.
+Current state: Phase 1 (foundation) done. Phase 2 (auth and email) in progress: global identity (0002), signup/login/tenant selection (0003), refresh rotation with grace window and logout (0004), rate limits, email worker and logs (0005) done.
 
 ## Stack
 - Backend: Python 3.12, FastAPI, SQLAlchemy 2, Alembic, PostgreSQL 16 with row-level security, Redis. Modular monolith in `backend/app`.
@@ -20,7 +20,7 @@ Current state: Phase 1 (foundation) done. Phase 2 (auth and email) in progress: 
 - All tenant data access goes through `tenant_session()` in `app/db.py` (which also sets `app.user_id` when given); user-only work with no tenant (signup, reset) uses `user_session()`. The app connects as `app_user`, never as the owner or a superuser.
 - Every new tenant table: `tenant_id`, `UNIQUE (tenant_id, id)`, an RLS policy with USING and WITH CHECK, grants to app_user, and a cross-tenant test.
 - Identity is global: `users` has no `tenant_id`; access to a tenant is a row in `memberships`. A user row is visible only to that user (`app.user_id`) or to members of the current tenant. `app_user` cannot read `password_hash`.
-- User-scoped tables (`auth_tokens`, `refresh_tokens`): RLS on `user_id = app_current_user()` with USING and WITH CHECK, not the tenant policy; store only SHA-256 hashes of tokens; grant `app_user` only the columns it needs; add a test that another user cannot see the rows.
+- User-scoped tables (`auth_tokens`, `refresh_tokens`, `auth_email_log`): RLS on `user_id = app_current_user()` with USING and WITH CHECK, not the tenant policy; store only SHA-256 hashes of tokens; grant `app_user` only the columns it needs; add a test that another user cannot see the rows.
 - `auth_lookup` functions are the only way around RLS before login (`auth_find_user`, `auth_user_tenants`, `auth_consume_token`, `auth_rotate_refresh`, `auth_revoke_refresh`): `SECURITY DEFINER`, owned by the `auth_lookup` role (NOLOGIN, NOBYPASSRLS, created in `infra/postgres/roles.sql`), `SET search_path = public, pg_temp`, EXECUTE revoked from PUBLIC and granted only to `app_user`, returning the minimal columns. `auth_lookup` reads tables only through policies `TO auth_lookup` and column grants. A new one needs a test in `tests/test_identity.py` (the definer check there lists them all).
 - Schema changes only through new Alembic migrations; never edit an applied one.
 - Email, WhatsApp and agent work runs in queue workers, never inside request handlers.

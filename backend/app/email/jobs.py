@@ -1,8 +1,11 @@
 """Queue one email per function. The worker renders the template and sends it.
 
-A payload holds the template name, the address and what the template needs.
-Raw tokens live only here, in the short-lived job; the database has hashes.
+A payload holds the template name, the address, the user it concerns (for
+auth_email_log) and what the template needs. Raw tokens live only here, in the
+short-lived job; the database has hashes.
 """
+import uuid
+
 from ..config import settings
 from ..queue import EMAIL_QUEUE, enqueue
 
@@ -10,12 +13,13 @@ VERIFY_EMAIL = "verify_email"
 ACCOUNT_EXISTS = "account_exists"
 
 
-def queue_verify_email(to: str, token: str, business_name: str) -> str:
+def queue_verify_email(user_id: uuid.UUID, to: str, token: str, business_name: str) -> str:
     return enqueue(
         EMAIL_QUEUE,
         "email",
         {
             "template": VERIFY_EMAIL,
+            "user_id": str(user_id),
             "to": to,
             "context": {
                 "business_name": business_name,
@@ -25,13 +29,14 @@ def queue_verify_email(to: str, token: str, business_name: str) -> str:
     )
 
 
-def queue_account_exists_email(to: str) -> str:
+def queue_account_exists_email(user_id: uuid.UUID, to: str) -> str:
     """Someone tried to sign up with this address: tell the owner, offer a reset."""
     return enqueue(
         EMAIL_QUEUE,
         "email",
         {
             "template": ACCOUNT_EXISTS,
+            "user_id": str(user_id),
             "to": to,
             "context": {"reset_url": f"{settings.app_base_url}/forgot-password"},
         },

@@ -80,11 +80,13 @@ def signup(body: SignupIn, request: Request) -> SignupOut:
     ratelimit.hit(limits.SIGNUP_PER_EMAIL, body.email)
     password_hash = hash_password(body.password)
     try:
-        verify_token = service.create_account(body.email, password_hash, body.business_name)
+        user_id, verify_token = service.create_account(body.email, password_hash, body.business_name)
     except service.EmailTaken:
-        queue_account_exists_email(body.email)
+        existing_id, _ = service.find_login(body.email)
+        if existing_id is not None:  # None only if the account was deleted in between
+            queue_account_exists_email(existing_id, body.email)
     else:
-        queue_verify_email(body.email, verify_token, body.business_name)
+        queue_verify_email(user_id, body.email, verify_token, body.business_name)
     return SignupOut()
 
 

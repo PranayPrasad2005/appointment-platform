@@ -1,0 +1,294 @@
+"""Global users, memberships, and the pre-login SECURITY DEFINER functions."""
+import secrets
+import threading
+import time
+
+import pytest
+from sqlalchemy import text
+from sqlalchemy.exc import DBAPIError
+
+from app.db import scoped_session, tenant_session, user_session
+
+AUTH_FUNCTIONS = {"auth_find_user", "auth_user_tenants", "auth_consume_token", "auth_rotate_refresh"}
+
+
+def new_hash():
+    return secrets.token_hex(32)
+
+
+def add_auth_token(engine, user_id, purpose, minutes=30):
+    h = new_hash()
+    with user_session(user_id, bind=engine) as s:
+        s.execute(
+            text(
+                "INSERT INTO auth_tokens (user_id, purpose, token_hash, expires_at) "
+                "VALUES (:u, :p, :h, now() + make_interval(mins => :m))"
+            ),
+            {"u": user_id, "p": purpose, "h": h, "m": minutes},
+        )
+    return h
+
+
+def add_refresh_token(engine, tenant_id, user_id, minutes=60):
+    h = new_hash()
+    with tenant_session(tenant_id, user_id=user_id, bind=engine) as s:
+        s.execute(
+            text(
+                "INSERT INTO refresh_tokens (user_id, tenant_id, token_hash, expires_at) "
+                "VALUES (:u, :t, :h, now() + make_interval(mins => :m))"
+            ),
+            {"u": user_id, "t": tenant_id, "h": h, "m": minutes},
+        )
+    return h
+
+
+def consume(engine, token_hash, purpose):
+    with scoped_session(bind=engine) as s:
+        return s.execute(text("SELECT auth_consume_token(:h, :p)"), {"h": token_hash, "p": purpose}).scalar_one()
+
+
+def rotate(engine, token_hash, new):
+    with scoped_session(bind=engine) as s:
+        return s.execute(
+            text("SELECT * FROM auth_rotate_refresh(:h, :n, now() + interval '1 day')"), {"h": token_hash, "n": new}
+        ).all()
+
+
+def revoked(owner_engine, token_hash):
+    with owner_engine.connect() as c:
+        return c.execute(
+            text("SELECT revoked_at IS NOT NULL FROM refresh_tokens WHERE token_hash = :h"), {"h": token_hash}
+        ).scalar_one_or_none()
+
+
+# --- roles and function security -------------------------------------------
+
+def test_auth_lookup_role_cannot_log_in_or_bypass_rls(owner_engine):
+    with owner_engine.connect() as c:
+        row = c.execute(
+            text("SELECT rolcanlogin, rolbypassrls, rolsuper FROM pg_roles WHERE rolname = 'auth_lookup'")
+        ).one()
+    assert row == (False, False, False)
+
+
+def test_app_user_is_not_a_member_of_auth_lookup(owner_engine, app_engine):
+    with owner_engine.connect() as c:
+        assert c.execute(text("SELECT pg_has_role('app_user', 'auth_lookup', 'MEMBER')")).scalar_one() is False
+    with pytest.raises(DBAPIError), app_engine.connect() as c:
+        c.execute(text("SET ROLE auth_lookup"))
+
+
+def test_auth_functions_are_definer_owned_by_auth_lookup_and_only_app_user_may_call(owner_engine):
+    with owner_engine.connect() as c:
+        rows = c.execute(
+            text(
+                """
+                SELECT p.proname, pg_get_userbyid(p.proowner), p.prosecdef, p.proconfig,
+                       array(SELECT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END
+                             FROM aclexplode(p.proacl) a
+                             WHERE a.privilege_type = 'EXECUTE' AND a.grantee <> p.proowner)
+                FROM pg_proc p WHERE p.proname LIKE 'auth\\_%'
+                """
+            )
+        ).all()
+    assert {r[0] for r in rows} == AUTH_FUNCTIONS
+    for name, owner, definer, config, callers in rows:
+        assert owner == "auth_lookup", name
+        assert definer is True, name
+        assert config == ["search_path=public, pg_temp"], name
+        assert callers == ["app_user"], name
+
+
+# --- users and memberships --------------------------------------------------
+
+def test_email_is_unique_across_all_tenants_ignoring_case(make_user):
+    make_user(email="Owner@Example.com")
+    with pytest.raises(DBAPIError):
+        make_user(email="owner@example.com")
+
+
+def test_users_not_visible_across_tenants(app_engine, make_tenant, make_user, add_member):
+    a, b = make_tenant(), make_tenant()
+    ua, ub = make_user(), make_user()
+    add_member(a, ua)
+    add_member(b, ub)
+
+    def visible(**ctx):
+        with scoped_session(bind=app_engine, **ctx) as s:
+            return set(s.execute(text("SELECT id FROM users")).scalars())
+
+    assert visible(tenant_id=a) == {ua}
+    assert visible(tenant_id=b) == {ub}
+    assert visible() == set()
+    assert visible(user_id=ub) == {ub}  # yourself, with no tenant
+    assert visible(tenant_id=a, user_id=ub) == {ua, ub}  # yourself plus tenant a's members
+
+
+def test_one_user_can_belong_to_two_tenants(app_engine, make_tenant, make_user, add_member):
+    a, b = make_tenant(), make_tenant()
+    u = make_user()
+    add_member(a, u, "owner")
+    add_member(b, u, "staff")
+    for tid in (a, b):
+        with tenant_session(tid, bind=app_engine) as s:
+            assert s.execute(text("SELECT id FROM users")).scalars().all() == [u]
+
+
+def test_app_user_cannot_read_password_hash(app_engine, make_user):
+    u = make_user()
+    with pytest.raises(DBAPIError), user_session(u, bind=app_engine) as s:
+        s.execute(text("SELECT password_hash FROM users"))
+
+
+def test_user_can_only_create_and_change_own_row(app_engine, make_tenant, make_user, add_member):
+    a = make_tenant()
+    me, colleague = make_user(), make_user()
+    add_member(a, me)
+    add_member(a, colleague)
+    with tenant_session(a, user_id=me, bind=app_engine) as s:
+        result = s.execute(text("UPDATE users SET email = 'taken@example.com' WHERE id = :id"), {"id": colleague})
+        assert result.rowcount == 0
+    with pytest.raises(DBAPIError), user_session(me, bind=app_engine) as s:
+        s.execute(
+            text("INSERT INTO users (id, email, password_hash) VALUES (gen_random_uuid(), 'x@example.com', 'h')")
+        )
+
+
+# --- pre-login lookups ------------------------------------------------------
+
+def test_auth_find_user_returns_only_id_and_hash(app_engine, make_user):
+    u = make_user(email="Find.Me@example.com", password_hash="stored-hash")
+    with scoped_session(bind=app_engine) as s:
+        result = s.execute(text("SELECT * FROM auth_find_user('find.me@EXAMPLE.com')"))
+        assert list(result.keys()) == ["id", "password_hash"]
+        assert result.all() == [(u, "stored-hash")]
+        assert s.execute(text("SELECT * FROM auth_find_user('nobody@example.com')")).all() == []
+
+
+def test_auth_user_tenants_reads_user_from_context(app_engine, make_tenant, make_user, add_member):
+    a, b, other = make_tenant(), make_tenant(), make_tenant()
+    u = make_user()
+    add_member(a, u, "owner")
+    add_member(b, u, "staff")
+    add_member(other, make_user(), "owner")
+    with user_session(u, bind=app_engine) as s:
+        rows = s.execute(text("SELECT tenant_id, role FROM auth_user_tenants()")).all()
+    assert set(rows) == {(a, "owner"), (b, "staff")}
+    with scoped_session(bind=app_engine) as s:
+        assert s.execute(text("SELECT * FROM auth_user_tenants()")).all() == []
+
+
+# --- reset and verification tokens -----------------------------------------
+
+def test_token_is_consumed_once(app_engine, make_user):
+    u = make_user()
+    h = add_auth_token(app_engine, u, "reset")
+    assert consume(app_engine, h, "reset") == u
+    assert consume(app_engine, h, "reset") is None
+
+
+def test_expired_token_is_rejected(app_engine, make_user):
+    h = add_auth_token(app_engine, make_user(), "reset", minutes=-1)
+    assert consume(app_engine, h, "reset") is None
+
+
+def test_token_only_works_for_its_purpose(app_engine, make_user):
+    u = make_user()
+    h = add_auth_token(app_engine, u, "verify")
+    assert consume(app_engine, h, "reset") is None
+    assert consume(app_engine, h, "verify") == u
+
+
+def test_app_user_cannot_read_tokens_directly(app_engine, make_user):
+    u = make_user()
+    add_auth_token(app_engine, u, "reset")
+    with pytest.raises(DBAPIError), user_session(u, bind=app_engine) as s:
+        s.execute(text("SELECT token_hash FROM auth_tokens"))
+
+
+def test_reset_token_single_use_under_concurrent_requests(app_engine, owner_engine, make_user):
+    u = make_user()
+    h = add_auth_token(app_engine, u, "reset")
+    second_result = {}
+
+    def second_request():
+        second_result["user"] = consume(app_engine, h, "reset")
+
+    with app_engine.connect() as first:
+        tx = first.begin()
+        # First request consumes the token but has not committed: it holds the row lock.
+        assert first.execute(text("SELECT auth_consume_token(:h, 'reset')"), {"h": h}).scalar_one() == u
+        worker = threading.Thread(target=second_request)
+        worker.start()
+        # Wait until the second request is really blocked on that lock.
+        deadline = time.monotonic() + 5
+        with owner_engine.connect() as watch:
+            while True:
+                waiting = watch.execute(
+                    text(
+                        "SELECT count(*) FROM pg_stat_activity "
+                        "WHERE wait_event_type = 'Lock' AND query LIKE '%auth_consume_token%'"
+                    )
+                ).scalar_one()
+                # pg_stat_activity is snapshotted once per transaction: end it to see fresh state.
+                watch.rollback()
+                if waiting:
+                    break
+                assert time.monotonic() < deadline, "second request never blocked"
+                time.sleep(0.05)
+        tx.commit()
+    worker.join(timeout=5)
+    assert not worker.is_alive()
+    assert second_result["user"] is None
+
+
+# --- refresh token rotation -------------------------------------------------
+
+def test_rotate_refresh_replaces_token(app_engine, owner_engine, make_tenant, make_user, add_member):
+    t, u = make_tenant(), make_user()
+    add_member(t, u)
+    old, new = add_refresh_token(app_engine, t, u), new_hash()
+    assert rotate(app_engine, old, new) == [(u, t)]
+    assert revoked(owner_engine, old) is True
+    assert revoked(owner_engine, new) is False
+
+
+def test_reused_refresh_token_revokes_all_of_that_users_tokens(
+    app_engine, owner_engine, make_tenant, make_user, add_member
+):
+    t, u, bystander = make_tenant(), make_user(), make_user()
+    add_member(t, u)
+    add_member(t, bystander)
+    old, new = add_refresh_token(app_engine, t, u), new_hash()
+    other_session = add_refresh_token(app_engine, t, u)
+    bystander_token = add_refresh_token(app_engine, t, bystander)
+    rotate(app_engine, old, new)
+
+    replay = new_hash()
+    assert rotate(app_engine, old, replay) == []
+    assert revoked(owner_engine, new) is True
+    assert revoked(owner_engine, other_session) is True
+    assert revoked(owner_engine, replay) is None  # never inserted
+    assert revoked(owner_engine, bystander_token) is False
+
+
+def test_expired_refresh_token_is_not_rotated_and_revokes_nothing(
+    app_engine, owner_engine, make_tenant, make_user, add_member
+):
+    t, u = make_tenant(), make_user()
+    add_member(t, u)
+    expired = add_refresh_token(app_engine, t, u, minutes=-1)
+    live = add_refresh_token(app_engine, t, u)
+    assert rotate(app_engine, expired, new_hash()) == []
+    assert revoked(owner_engine, live) is False
+
+
+def test_refresh_tokens_visible_only_to_their_user(app_engine, make_tenant, make_user, add_member):
+    t, u, colleague = make_tenant(), make_user(), make_user()
+    add_member(t, u)
+    add_member(t, colleague)
+    add_refresh_token(app_engine, t, u)
+    with tenant_session(t, user_id=colleague, bind=app_engine) as s:
+        assert s.execute(text("SELECT count(*) FROM refresh_tokens")).scalar_one() == 0
+    with tenant_session(t, user_id=u, bind=app_engine) as s:
+        assert s.execute(text("SELECT count(*) FROM refresh_tokens")).scalar_one() == 1

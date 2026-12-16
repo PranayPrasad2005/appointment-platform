@@ -1,6 +1,7 @@
 import os
 import pathlib
 import subprocess
+import sys
 import uuid
 
 import pytest
@@ -22,13 +23,20 @@ def owner_engine():
         c.execute(text("CREATE DATABASE platform_test"))
         c.execute(text((ROOT / "infra/postgres/roles.sql").read_text()))
     env = {**os.environ}
-    subprocess.run(["alembic", "upgrade", "head"], cwd=ROOT / "backend", env=env, check=True)
-    return create_engine(OWNER_URL)
+    # Run Alembic with this interpreter, so it uses the same venv as pytest
+    # even when the venv is not activated.
+    subprocess.run([sys.executable, "-m", "alembic", "upgrade", "head"], cwd=ROOT / "backend", env=env, check=True)
+    admin.dispose()
+    engine = create_engine(OWNER_URL)
+    yield engine
+    engine.dispose()
 
 
 @pytest.fixture(scope="session")
 def app_engine(owner_engine):
-    return create_engine(APP_URL)
+    engine = create_engine(APP_URL)
+    yield engine
+    engine.dispose()
 
 
 @pytest.fixture()
@@ -45,3 +53,34 @@ def make_tenant(app_engine):
         return tid
 
     return _make
+
+
+@pytest.fixture()
+def make_user(app_engine):
+    """Create a global user the way signup will: as that user, with no tenant."""
+    from app.db import user_session
+
+    def _make(email=None, password_hash="not-a-real-hash"):
+        uid = uuid.uuid4()
+        with user_session(uid, bind=app_engine) as s:
+            s.execute(
+                text("INSERT INTO users (id, email, password_hash) VALUES (:id, :email, :h)"),
+                {"id": uid, "email": email or f"user-{uid.hex[:8]}@example.com", "h": password_hash},
+            )
+        return uid
+
+    return _make
+
+
+@pytest.fixture()
+def add_member(app_engine):
+    from app.db import tenant_session
+
+    def _add(tenant_id, user_id, role="owner"):
+        with tenant_session(tenant_id, bind=app_engine) as s:
+            s.execute(
+                text("INSERT INTO memberships (tenant_id, user_id, role) VALUES (:t, :u, :r)"),
+                {"t": tenant_id, "u": user_id, "r": role},
+            )
+
+    return _add

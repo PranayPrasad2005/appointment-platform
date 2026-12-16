@@ -73,17 +73,14 @@ def test_app_role_cannot_bypass_rls(app_engine):
     assert row == (False, False)
 
 
-def test_unique_email_is_per_tenant(app_engine, make_tenant):
+def test_memberships_isolated_by_tenant(app_engine, make_tenant, make_user, add_member):
     a, b = make_tenant(), make_tenant()
-    for tid in (a, b):
-        with tenant_session(tid, bind=app_engine) as s:
-            s.execute(
-                text("INSERT INTO users (tenant_id, email, password_hash, role) VALUES (:t, 'Owner@Example.com', 'x', 'owner')"),
-                {"t": tid},
-            )
-    with pytest.raises(DBAPIError):
-        with tenant_session(a, bind=app_engine) as s:
-            s.execute(
-                text("INSERT INTO users (tenant_id, email, password_hash, role) VALUES (:t, 'owner@example.com', 'x', 'staff')"),
-                {"t": a},
-            )
+    u = make_user()
+    add_member(b, u)
+    with tenant_session(a, bind=app_engine) as s:
+        assert s.execute(text("SELECT count(*) FROM memberships")).scalar_one() == 0
+    with pytest.raises(DBAPIError), tenant_session(a, bind=app_engine) as s:
+        s.execute(
+            text("INSERT INTO memberships (tenant_id, user_id, role) VALUES (:t, :u, 'staff')"),
+            {"t": b, "u": u},
+        )

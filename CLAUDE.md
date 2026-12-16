@@ -14,7 +14,7 @@ Current state: Phase 1 (foundation) done. Phase 2 (auth and email) in progress: 
 - Run API: `cd backend && uvicorn app.main:app --reload`
 - Tests: `cd backend && pytest -q` (needs `TEST_OWNER_URL=postgresql+psycopg://owner:owner_password@localhost:5432/platform_test`)
 - Lint: `cd backend && ruff check .` (rules in `backend/ruff.toml`; CI pins the Ruff version)
-- CI: `.github/workflows/ci.yml` runs lint, pytest against a pgvector/pg16 service, and a Docker build of `backend/` on every push and PR.
+- CI: `.github/workflows/ci.yml` runs lint, pytest against pgvector/pg16 and redis:7 services (tests use Redis DB 15), and a Docker build of `backend/` on every push and PR.
 
 ## Rules
 - All tenant data access goes through `tenant_session()` in `app/db.py` (which also sets `app.user_id` when given); user-only work with no tenant (signup, reset) uses `user_session()`. The app connects as `app_user`, never as the owner or a superuser.

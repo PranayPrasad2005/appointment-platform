@@ -10,4 +10,4 @@ def test_health():
 
 
 def test_ready_with_database(owner_engine):
-    assert client.get("/health/ready").json() == {"status": "ready"}
+    assert client.get("/health/ready").json() == {"status": "ready", "database": "ok", "rate_limiting": "ok"}

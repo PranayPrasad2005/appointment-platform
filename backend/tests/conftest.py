@@ -103,3 +103,13 @@ def email_jobs():
         return [json.loads(j) for j in reversed(redis_client().lrange(EMAIL_QUEUE, 0, -1))]
 
     return _jobs
+
+
+@pytest.fixture(autouse=True)
+def _fresh_rate_limits():
+    """Every test starts with empty rate-limit counters (they share one client IP)."""
+    from app.queue import redis_client
+
+    keys = list(redis_client().scan_iter("rl:*"))
+    if keys:
+        redis_client().delete(*keys)

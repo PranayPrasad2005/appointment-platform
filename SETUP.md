@@ -70,6 +70,17 @@ git commit -m "Phase 1 foundation"
 ```
 `.env` is ignored by Git on purpose, because real secrets must never be committed. You do not need a `.env` yet; defaults point at localhost. Copy `.env.example` to `.env` only when running the API inside Docker.
 
+## Running behind the reverse proxy (production)
+Rate limits key on the client's IP address. Behind Caddy, every connection to the API comes from Caddy, so uvicorn must be told to read the real client IP from the `X-Forwarded-For` header that Caddy adds:
+```
+uvicorn app.main:app --host 0.0.0.0 --port 8000 --proxy-headers --forwarded-allow-ips=<Caddy's IP address>
+```
+`--forwarded-allow-ips` must be **only the reverse proxy's address**, never `*`.
+
+Why: `X-Forwarded-For` is an ordinary request header, and anyone can send one. uvicorn trusts it only when the connection comes from an address in `--forwarded-allow-ips`. With `*` it trusts it from everyone, so an attacker could put a different fake IP in each request. Every attempt would then look like a new client, and the per-IP and per-(email, IP) login limits would never trigger. Leaving `--proxy-headers` out has the opposite problem: every user shares Caddy's IP, so one person's failed logins would lock out everyone.
+
+Check: `GET /health/ready` returns `"rate_limiting": "ok"`. It returns `"degraded"` when Redis is unreachable. Logins then still work, but nothing is rate limited, so treat it as an alert.
+
 ## Common problems
 | Symptom | Cause and fix |
 | --- | --- |

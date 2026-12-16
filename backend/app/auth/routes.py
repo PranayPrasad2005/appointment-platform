@@ -5,14 +5,15 @@ Handlers are plain def functions: FastAPI runs them in a thread pool, so the
 """
 import uuid
 
-from fastapi import APIRouter, Cookie, Depends, HTTPException, Response, status
+from fastapi import APIRouter, Cookie, Depends, HTTPException, Request, Response, status
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
+from .. import ratelimit
 from ..config import settings
 from ..db import tenant_session
 from ..email.jobs import queue_account_exists_email, queue_verify_email
-from . import service
+from . import limits, service
 from .deps import CurrentUser, current_user
 from .passwords import hash_password, needs_rehash, verify_password
 from .schemas import LoginIn, MeOut, SelectTenantIn, SessionOut, SignupIn, SignupOut, TenantChoiceOut, TenantOut
@@ -21,6 +22,12 @@ from .tokens import InvalidAccessToken, create_access_token, create_selection_to
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 REFRESH_COOKIE = "refresh_token"
+
+
+def _client_ip(request: Request) -> str:
+    # Behind the reverse proxy this must be the real client: run uvicorn with
+    # --proxy-headers and --forwarded-allow-ips set to the proxy's address.
+    return request.client.host if request.client else "unknown"
 
 
 def _set_refresh_cookie(response: Response, token: str) -> None:
@@ -63,12 +70,14 @@ def _refresh_rejected() -> JSONResponse:
 
 
 @router.post("/signup", status_code=status.HTTP_202_ACCEPTED)
-def signup(body: SignupIn) -> SignupOut:
+def signup(body: SignupIn, request: Request) -> SignupOut:
     """Same status, body and (roughly) time whether or not the email is registered.
 
     The password is hashed first in both cases: Argon2 dominates the response
     time, so an existing email does not answer noticeably faster.
     """
+    ratelimit.hit(limits.SIGNUP_PER_IP, _client_ip(request))
+    ratelimit.hit(limits.SIGNUP_PER_EMAIL, body.email)
     password_hash = hash_password(body.password)
     try:
         verify_token = service.create_account(body.email, password_hash, body.business_name)
@@ -80,11 +89,20 @@ def signup(body: SignupIn) -> SignupOut:
 
 
 @router.post("/login")
-def login(body: LoginIn, response: Response) -> SessionOut | TenantChoiceOut:
+def login(body: LoginIn, request: Request, response: Response) -> SessionOut | TenantChoiceOut:
+    # Limits first, so a blocked attempt costs no Argon2 work.
+    ip = _client_ip(request)
+    ratelimit.hit(limits.LOGIN_PER_IP, ip)
+    ratelimit.check(limits.LOGIN_FAILURES_PER_PAIR, limits.pair(body.email, ip))
+    ratelimit.check(limits.LOGIN_FAILURES_PER_EMAIL, body.email)
+
     user_id, stored_hash = service.find_login(body.email)
     # Exactly one Argon2 verify whether or not the email exists (dummy hash if not).
     if not verify_password(stored_hash, body.password):
+        ratelimit.record(limits.LOGIN_FAILURES_PER_PAIR, limits.pair(body.email, ip))
+        ratelimit.record(limits.LOGIN_FAILURES_PER_EMAIL, body.email)
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="invalid email or password")
+    ratelimit.reset(limits.LOGIN_FAILURES_PER_PAIR, limits.pair(body.email, ip))
     if needs_rehash(stored_hash):
         service.update_hash_after_rehash(user_id, hash_password(body.password))
 

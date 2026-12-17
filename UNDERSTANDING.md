@@ -125,10 +125,104 @@ Answers: 1) `FORCE ROW LEVEL SECURITY` applies policies to the table owner too, 
 
 # How Phase 3a works (booking engine backend)
 
-This section is being written as the steps land; step 9 adds the file guide and request flows.
+## The idea in one paragraph
+A business sets up **staff**, the **services** each one performs, weekly **working hours** and **time off**. From those, `availability.py` works out the open **slots** for a service on given days, in the business's own timezone. A **booking** takes one slot for one staff member and one **customer**, who is recognised by phone number. Bookings come from the dashboard (logged-in users) or from a **public booking page** addressed by the business's slug, with no login. Every booking change also writes an **outbox event** in the same transaction; Phase 4 delivers those as emails and reminders.
+
+## The hard parts
+**Two people booking the same slot.** Checking "is it free?" and then inserting leaves a gap where a second request can slip in. So the database makes the final decision. `bookings_no_overlap` is an **exclusion constraint**: for one tenant and staff member, no two non-cancelled bookings may have overlapping `[start_at, blocks_until)` ranges. `blocks_until` is the end plus the service's buffer, so buffers are enforced too. When two transactions insert overlapping bookings at once, the second waits for the first. If the first commits, the second fails with an exclusion violation and the API answers `409 slot_taken`. Each insert runs in a SAVEPOINT, so when no staff member was asked for, a conflict just moves on to the next free one.
+
+**Time zones and daylight saving.** Working hours and time off are local wall-clock times ("09:00-17:00 Monday"). Bookings are UTC instants. Each day's hours are converted with `zoneinfo`, date by date:
+- A local time that does not exist (the hour skipped in spring) moves forward past the gap, as PostgreSQL does.
+- A local time that happens twice (autumn) takes the first occurrence for a start and the second for an end, so a shift is never cut short.
+- Slots step in real elapsed minutes from the start of the shift, so a 60-minute service is always 60 real minutes, even across a clock change.
+- `tzdata` supplies the timezone database, which Windows lacks.
+
+**Retries must not book twice.** A client sends an `Idempotency-Key` (16-128 characters). It is stored in `idempotency_keys` **in the same transaction** as the booking, so the key and the booking exist together or not at all. A retry with the same key and body gets the original booking back (`Idempotent-Replayed: true`); the same key with a different body gets `422 idempotency_key_reused`. Two concurrent requests with one key cannot both book: the second one's INSERT waits on the first one's uncommitted row. The key is optional on the dashboard and required on the public page, where flaky mobile connections retry most.
+
+**Finding a tenant without a login.** On `/public/{slug}` nobody is logged in, so RLS shows nothing. `public_tenant_by_slug(slug)` is the one way around it. It follows the same pattern as Phase 2's `auth_*` functions: `SECURITY DEFINER`, fixed `search_path`, callable only by `app_user`. It is owned by its own role, **`public_lookup`**, which can read five columns of `tenants` and nothing else, so an unauthenticated endpoint never runs as a role that can see password hashes. It returns a tenant only if public booking is on. The route then sets `app.tenant_id`, and everything else runs under the normal tenant policies.
+
+**Not leaking who is a customer.** The public booking form takes a name and a phone number. If the phone is already on file, the booking attaches to that customer, but the stored name and email are never changed or returned. The name typed is kept on the booking as `contact_name`. The response is the same whether or not the phone was known, and the per-phone rate limit applies to every phone.
+
+## Files and what each one does
+| File | What it does | Why it matters |
+| --- | --- | --- |
+| `alembic/versions/0007_staff_services.py` | Booking settings on `tenants` (country, lead time, horizon, cutoff, slot interval, public on/off); `staff_members`, `services`, `staff_services`; `btree_gist`, `pg_trgm` | The catalogue; every table follows the tenant rules |
+| `0008_hours_exceptions.py` | `staff_working_hours` (no overlapping rows, enforced by an exclusion constraint), `availability_exceptions` | Hours in local time, so "09:00" stays 09:00 across daylight saving |
+| `0009_bookings.py` | Phone required on `customers`; `bookings` with the no-overlap constraint; `booking_links`, `idempotency_keys`, `outbox_events` | The double-booking guard lives in the database, where concurrency cannot get around it |
+| `0010_outbox_status_events.py` | Allows `booking.completed` and `booking.no_show` events | Phase 4 sends review requests and no-show follow-ups from them |
+| `0011_public_lookup.py` | `public_tenant_by_slug`, `public_lookup`'s grants and policy | The only pre-tenant read for the public pages |
+| `infra/postgres/roles.sql` | Now also creates `public_lookup` | Roles are created by a superuser, outside migrations |
+| `app/booking/availability.py` | Pure slot calculation (`open_slots`) plus loaders (`find_slots`) | All time-zone logic in one tested place; the same rules serve the dashboard, the public page and later the agents |
+| `app/booking/service.py` | Create, cancel, change status, manage links, list bookings | Every booking rule in one module; the routes only decide who may call it |
+| `app/booking/customers.py` | Find-or-create by phone; dashboard create, update and search | The public path never overwrites; the dashboard reports duplicates |
+| `app/booking/phones.py` | Any phone format in, E.164 out (`phonenumbers`, business country as default) | One canonical form, so one person is one customer |
+| `app/booking/outbox.py` | Writes events with ids, times and statuses, never names or phones | Events commit with the change they describe; the outbox never copies personal data |
+| `app/booking/errors.py` | `BookingError` subclasses, each with an HTTP status and a stable `code` | The service layer never imports FastAPI; the frontend switches on `code` |
+| `app/booking/catalog.py` | Settings, staff, services, hours, time off | Setup writes go through whitelisted columns only |
+| `app/booking/schemas.py` | Request and response bodies, dashboard and public | Shapes and ranges checked at the edge; public bodies have no customer fields |
+| `app/booking/deps.py` | Roles (`MANAGERS`), the tenant session, the clock, date ranges | Shared by all booking routers |
+| `app/booking/setup_routes.py`, `customer_routes.py`, `routes.py` | Dashboard endpoints | Thin: check the role, call the service |
+| `app/booking/public_routes.py` | `/public/{slug}/...` | No login: slug lookup, rate limits, privacy-preserving responses |
+| `app/booking/limits.py` | Public rate limits | All limits in one place, like `auth/limits.py` |
+| `app/net.py` | `client_ip`, moved unchanged from `auth/routes.py` | One proxy-aware rule for every per-IP limit |
+| `backend/requirements-dev.txt` | `requirements.txt` plus pinned pytest and Ruff | Local and CI run the same tool versions |
+| `tests/test_booking_schema.py`, `test_booking_db.py` | Migrations: cross-tenant reads and writes, constraints, privileges, the concurrent-insert race | The database guarantees hold even if application code is wrong |
+| `tests/test_availability.py` | London spring and autumn clock changes, Kolkata days, buffers, lead time, horizon, time off | Time-zone bugs show up only on a few days a year; these pin them |
+| `tests/test_booking_service.py` | Concurrency, idempotency, cutoff, links, outbox, phones | The rules, without HTTP |
+| `tests/test_booking_setup_api.py`, `test_booking_api.py`, `test_public_booking_api.py` | The endpoints: roles, staff limits, cross-tenant 404s, privacy, rate limits | What a client actually sees |
+
+## How the main requests flow
+**Availability** (`GET /availability` on the dashboard, `GET /public/{slug}/availability`)
+1. Load the tenant's rules, the service (active), and the staff who perform it (active, optionally one).
+2. Load their hours, time off (staff and whole-business) and non-cancelled bookings around the dates.
+3. For each local date and staff member: convert each shift to UTC and step through it by the slot interval. A start is open if the service fits in the shift, it hits no time off, and its `[start, end + buffer)` overlaps no booking.
+4. Apply the booking window:
+   - customers (`web`, `chat`, `voice`): no sooner than now + lead time, no later than now + horizon;
+   - the dashboard: up to 15 minutes in the past, so a walk-in can be recorded.
+5. Merge staff with the same start into one slot with a list of `staff_ids`.
+
+**Create a booking** (`POST /bookings` or `POST /public/{slug}/bookings`), all in one transaction:
+1. Public only: per-IP limit, slug lookup (404 if unknown or off), staff check (404 if not this tenant's), normalise the phone, per-(slug, phone) limit.
+2. Claim the `Idempotency-Key`, or return the booking an earlier request made with it.
+3. Recompute availability for that day and check the requested start is an open slot (`409 slot_unavailable` if not).
+4. Find or create the customer by phone (never modifying an existing one).
+5. Insert the booking, trying free staff members least-busy first; the exclusion constraint has the last word (`409 slot_taken`).
+6. Write `booking.created` to the outbox; record the booking on the idempotency key.
+7. Public only: create a manage link and return its token once. Only the SHA-256 is stored. `manage_url` carries the token in the `#fragment`.
+
+**Manage and cancel with a link** (public)
+- `POST .../bookings/manage {token}` shows the booking. It does not use the link up.
+- `POST .../bookings/cancel {token}`:
+  1. Marks the link used: `UPDATE ... WHERE used_at IS NULL ... RETURNING`, which is single use even under concurrency.
+  2. Locks the booking, then checks the cutoff and cancels.
+  3. If the cutoff refuses (`409 too_late`), the whole transaction rolls back, including the "used" mark, so the link still works.
+
+**Dashboard cancel and status**
+- Owners, managers and staff can cancel at any time; the cutoff binds customers only. Who cancelled and why is recorded.
+- `completed` and `no_show` are allowed once the booking has started, and are final. Each change writes its outbox event.
+
+**Staff role**
+- A staff login works only with the bookings of the staff member it is linked to (`staff_members.user_id`). Other bookings give 404, not 403, so their existence is not revealed.
+- Staff book only for themselves; an unlinked staff login sees no bookings and cannot book.
+- Setup and customer writes are owner and manager only.
+- These rules live in the routes and service layer. RLS keeps separating tenants.
 
 ## Decisions to remember
 - **Rescheduling is cancel + create in one transaction.** Phase 3a has no "move booking" operation, and `app_user` cannot change a booking's times or staff (only its status and cancellation columns). When rescheduling is added, it cancels the old booking and creates the new one inside a single `tenant_session`, so either both happen or neither does. The no-overlap constraint checks the new slot, and the old slot is freed only if the new one is booked. The Phase 6 agent needs this: a customer asking to "move my 3 pm to Friday" must never end up with no booking or with two.
 - **The manage page must not leak its token.** `manage_url` puts the token in the URL fragment (`#t=...`), which browsers never send to the server, and the page posts it in the request body. The Phase 3b manage page must also send `Referrer-Policy: no-referrer`, so the full URL never reaches another site.
 - **Phase 4 adds a cleanup job** for expired `idempotency_keys` and for used or expired `booking_links`. Until then they only accumulate; nothing reads them after they expire.
 - **Known limitation: a phone number is not proof of identity.** A public booking attaches to the existing customer with that phone number, without proof that the person booking owns it. Existing customer data is never returned or overwritten by the public API, which limits the harm. Phase 5 adds WhatsApp one-time-code verification.
+- **Snapshots, not references.** A booking copies the service's duration, buffer and price when it is made, so editing a service never moves or reprices existing bookings.
+- **Completed and no-show bookings keep blocking their time.** Only cancelled ones free it, so history stays consistent with the calendar.
+- **Rate limits count attempts.** A refused public booking still counts against the per-IP and per-phone limits, and so does an idempotent retry.
+- **The public route requires `Idempotency-Key`** (`400 idempotency_key_required`); the dashboard keeps it optional.
+- **Phone search is not indexed.** Customer search by phone digits scans one business's customers. That is fine at thousands per business; it is the first index to add if one grows very large.
+
+## Check yourself
+1. Two customers press "Book" for the same slot at the same moment. What stops both from succeeding, and what does the loser see?
+2. Why does the cancel endpoint mark the link used *before* checking the cutoff, and why is that still safe?
+3. Why is `public_tenant_by_slug` owned by `public_lookup` and not by `auth_lookup`?
+4. A business in London has hours 00:00-04:00. How long is that shift on the night the clocks go forward, and why?
+5. Why does the public booking response never include the customer's name, even the one just typed?
+
+Answers: 1) The `bookings_no_overlap` exclusion constraint: the second insert waits for the first, then fails, and the API answers `409 slot_taken` (or books the next free staff member if none was chosen). 2) Marking it first makes it single use under concurrency (only one UPDATE can match `used_at IS NULL`); a refusal raises an error, which rolls back the whole transaction including the mark. 3) `auth_lookup` can read password hashes; a role used by unauthenticated pages should be able to read only what those pages need. 4) Three real hours: 01:00-02:00 does not exist that night, and slots step in real elapsed time. 5) So the response looks identical whether or not the phone was already on file; echoing anything back would make it easy to compare.

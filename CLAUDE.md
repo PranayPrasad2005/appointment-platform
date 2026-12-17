@@ -2,7 +2,7 @@
 
 Multi-tenant appointment and customer-engagement platform: web dashboard, WhatsApp chat and voice agents, n8n workflows, email.
 Full design: `docs/design.md` (read the relevant section before starting a phase). Build order: the 8 phases in its roadmap.
-Current state: Phase 1 (foundation) and Phase 2 (auth and email, migrations 0002-0006) done. Next: Phase 3 (frontend).
+Current state: Phase 1 (foundation), Phase 2 (auth and email, migrations 0002-0006) and Phase 3a (booking engine backend, migrations 0007-0011) done. Next: Phase 3b (Next.js dashboard and public booking pages).
 
 ## Stack
 - Backend: Python 3.12, FastAPI, SQLAlchemy 2, Alembic, PostgreSQL 16 with row-level security, Redis. Modular monolith in `backend/app`.
@@ -10,17 +10,20 @@ Current state: Phase 1 (foundation) and Phase 2 (auth and email, migrations 0002
 - Local infra: `docker compose up -d postgres redis`.
 
 ## Commands
+- Install (with the venv active): `cd backend && pip install -r requirements-dev.txt` (app dependencies plus pinned pytest and Ruff; CI installs the same file, the Docker image only `requirements.txt`)
 - Migrate: `cd backend && alembic upgrade head`
 - Run API: `cd backend && uvicorn app.main:app --reload`
 - Run email worker: `cd backend && python -m app.email.worker` (one at a time: it holds a Redis lock; `EMAIL_PROVIDER=console` prints emails)
 - Tests: `cd backend && pytest -q` (needs `TEST_OWNER_URL=postgresql+psycopg://owner:owner_password@localhost:5432/platform_test` and Redis; tests use Redis DB 15, override with `TEST_REDIS_URL`). One test: `pytest -q tests/test_recovery.py -k concurrent`
-- Lint: `cd backend && ruff check .` (rules in `backend/ruff.toml`; CI pins the Ruff version)
+- Lint: `cd backend && ruff check .` (rules in `backend/ruff.toml`; the Ruff version is pinned in `requirements-dev.txt`)
 - CI: `.github/workflows/ci.yml` runs lint, pytest against pgvector/pg16 and redis:7 services (tests use Redis DB 15), and a Docker build of `backend/` on every push and PR.
 
 ## Architecture (backend/app)
 - `db.py`: `scoped_session(tenant_id, user_id)` sets `app.tenant_id` / `app.user_id` for one transaction; `tenant_session`, `user_session`, `set_tenant`, `set_user` build on it.
 - `auth/`: `routes.py` (thin `/auth` endpoints) calls `service.py` (all auth SQL), which uses the `auth_*` functions for anything before login. `deps.py` holds `current_user` (re-checks membership and `password_changed_at` on every request), `require_role`, `require_verified_email`. `limits.py` defines every rate limit; `ratelimit.py` is the Redis limiter (fails open, logs ERROR).
 - Tokens: access and selection tokens are HS256 JWTs (`auth/tokens.py`, float `iat`); refresh, reset and verification tokens are opaque, stored as SHA-256. The refresh token lives only in an HttpOnly cookie on path `/auth`.
+- `booking/`: `service.py` holds every booking rule (create with idempotency and a SAVEPOINT per staff attempt, cancel, status, manage links, listing); `availability.py` computes slots (local hours to UTC per date with `zoneinfo`); `customers.py`, `phones.py` (E.164 via `phonenumbers`), `outbox.py`, `catalog.py` (setup writes), `errors.py` (`BookingError` with status and `code`, turned into JSON in `main.py`). Routes: `setup_routes.py`, `customer_routes.py`, `routes.py` (dashboard; staff role limited to their own bookings), `public_routes.py` (`/public/{slug}`, no login), limits in `limits.py`. The double-booking guard is the `bookings_no_overlap` exclusion constraint.
+- `net.py`: `client_ip`, the proxy-aware client address used by every per-IP rate limit.
 - `queue.py` + `email/`: API code enqueues jobs (`email/jobs.py`) after its transaction commits; `email/worker.py` renders `email/templates/*` and sends through an `EmailProvider` (`console` or `resend`), with retries, a dead-letter list and an `auth_email_log` row per job. Job kinds: `email` and `password_reset_requested`.
 
 ## Rules
@@ -29,6 +32,9 @@ Current state: Phase 1 (foundation) and Phase 2 (auth and email, migrations 0002
 - Identity is global: `users` has no `tenant_id`; access to a tenant is a row in `memberships`. A user row is visible only to that user (`app.user_id`) or to members of the current tenant. `app_user` cannot read `password_hash`.
 - User-scoped tables (`auth_tokens`, `refresh_tokens`, `auth_email_log`): RLS on `user_id = app_current_user()` with USING and WITH CHECK, not the tenant policy; store only SHA-256 hashes of tokens; grant `app_user` only the columns it needs; add a test that another user cannot see the rows.
 - `auth_lookup` functions are the only way around RLS before login (`auth_find_user`, `auth_user_tenants`, `auth_consume_token`, `auth_rotate_refresh`, `auth_revoke_refresh`): `SECURITY DEFINER`, owned by the `auth_lookup` role (NOLOGIN, NOBYPASSRLS, created in `infra/postgres/roles.sql`), `SET search_path = public, pg_temp`, EXECUTE revoked from PUBLIC and granted only to `app_user`, returning the minimal columns. `auth_lookup` reads tables only through policies `TO auth_lookup` and column grants. A new one needs a test in `tests/test_identity.py` (the definer check there lists them all).
+- `public_lookup` owns `public_tenant_by_slug`, the only way around RLS for the unauthenticated public booking pages. Same rules as `auth_lookup`: NOLOGIN, NOBYPASSRLS, created in `roles.sql`, `SECURITY DEFINER` with `SET search_path = public, pg_temp`, EXECUTE only for `app_user`, reads only through a policy `TO public_lookup` and column grants. Never give it access beyond what public pages need, and never reuse `auth_lookup` for public endpoints. A new `public_*` function needs a test in `tests/test_identity.py` (its definer check lists them).
+- Public endpoints never return stored customer fields, give the same 404 for unknown and disabled slugs, keep manage tokens out of URLs (fragment and POST bodies only), and rate-limit per IP (and per phone for booking) in `booking/limits.py`.
+- Booking times are UTC `timestamptz`; working hours and time off are local wall-clock times converted per date in the tenant's timezone. Every booking change writes its outbox event in the same transaction, with no personal data in the payload.
 - Schema changes only through new Alembic migrations; never edit an applied one.
 - Email, WhatsApp and agent work runs in queue workers, never inside request handlers.
 - Auth endpoints must not reveal whether an account exists: same status, body and (as far as possible) work for known and unknown emails; email-based rate limits apply to any address.

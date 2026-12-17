@@ -1,6 +1,6 @@
-# Setup on your own machine (Phases 1 and 2)
+# Setup on your own machine (Phases 1, 2 and 3a)
 
-Goal: run PostgreSQL and Redis in Docker, run the API and the email worker on your computer, try signup, login and password reset, and run the tests.
+Goal: run PostgreSQL and Redis in Docker, run the API and the email worker on your computer, try signup, login and password reset, set up a business and take a booking through the public booking API, and run the tests.
 
 All commands are for Windows PowerShell, run from the project folder unless a step says `cd backend`.
 
@@ -26,29 +26,49 @@ docker compose up -d postgres redis
 docker compose ps
 ```
 Both should show `running`; postgres should say `healthy` after a few seconds.
-The first start creates the database `platform`, the `owner` user, and two restricted roles from `infra/postgres/roles.sql`: `app_user` (the API logs in as it) and `auth_lookup` (owns the pre-login functions; nobody can log in as it).
+The first start creates the database `platform`, the `owner` user, and three restricted roles from `infra/postgres/roles.sql`:
+- `app_user`: the API logs in as it;
+- `auth_lookup`: owns the pre-login functions;
+- `public_lookup`: owns the public booking page's slug lookup (Phase 3a).
 
-**Database created before Phase 2?** `roles.sql` runs only when the volume is first created, so an older database has no `auth_lookup` role, and step 5 stops with `role auth_lookup is missing`. Run it once by hand (safe to repeat):
-```
-Get-Content infra\postgres\roles.sql | docker compose exec -T postgres psql -U owner -d platform
-```
-Expected output: `DO`.
+Nobody can log in as `auth_lookup` or `public_lookup`.
+
+`roles.sql` runs only when the database volume is first created. If your database is older than the newest role, step 5 tells you how to add it.
 
 ## 4. Install the Python dependencies
 ```
 cd backend
 python -m venv .venv
 .venv\Scripts\Activate.ps1
-pip install -r requirements.txt
+pip install -r requirements-dev.txt
 ```
+`requirements-dev.txt` installs the app's packages (`requirements.txt`) plus the test and lint tools at the exact versions CI uses (pytest 9.2.0, Ruff 0.17.7). The Docker image installs only `requirements.txt`. Run this again whenever either file changes; Phase 3a added `tzdata` and `phonenumbers`.
+
 If activation is blocked, run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once and try again. Your prompt then starts with `(.venv)`. Activate it again in every new terminal.
 
 ## 5. Create the tables
+
+**Database created before Phase 3a? Update the roles first.** Migration 0011 needs the `public_lookup` role, and `roles.sql` only ran when your database volume was first created. Run it again against your local `platform` database, from the project folder (not `backend`). It only creates roles that are missing, so it is safe to repeat:
 ```
+cd C:\Projects\appointment-platform
+Get-Content infra\postgres\roles.sql | docker compose exec -T postgres psql -U owner -d platform -v ON_ERROR_STOP=1
+docker compose exec -T postgres psql -U owner -d platform -tAc "SELECT rolname FROM pg_roles WHERE rolname IN ('app_user', 'auth_lookup', 'public_lookup') ORDER BY 1"
+```
+Expected output: `DO` from the first command, then three lines from the second: `app_user`, `auth_lookup`, `public_lookup`. (Roles belong to the whole PostgreSQL server, not one database, so if you have already run the tests, `public_lookup` may exist already. That is fine.)
+
+Migration 0009 makes `customers.phone` required. Check that no existing customer lacks one (a fresh database has no customers at all):
+```
+docker compose exec -T postgres psql -U owner -d platform -tAc "SELECT count(*) FROM customers WHERE phone IS NULL"
+```
+Expected: `0`. If not, see Common problems.
+
+Then, with the venv active, in `backend`:
+```
+cd backend
 alembic upgrade head
 alembic current
 ```
-`alembic current` should print `0006 (head)`. The migrations, in order:
+`alembic upgrade head` prints one `Running upgrade` line for each migration it applies (on a Phase 2 database: `0006 -> 0007` up to `0010 -> 0011`). `alembic current` should print `0011 (head)`. The migrations, in order:
 
 | Migration | What it adds |
 | --- | --- |
@@ -58,6 +78,11 @@ alembic current
 | 0004 | refresh-token grace window, `auth_revoke_refresh` |
 | 0005 | `notification_log`, `auth_email_log` |
 | 0006 | each reset/verification token remembers the address it was sent to |
+| 0007 | booking settings on `tenants`, `staff_members`, `services`, `staff_services`; the `btree_gist` and `pg_trgm` extensions |
+| 0008 | `staff_working_hours` (weekly, local time), `availability_exceptions` (time off, holidays) |
+| 0009 | `customers.phone` required (E.164, one per business), `bookings` with the no-overlap rule, `booking_links`, `idempotency_keys`, `outbox_events` |
+| 0010 | `booking.completed` and `booking.no_show` outbox events |
+| 0011 | `public_tenant_by_slug`, owned by `public_lookup` |
 
 To look inside: `docker compose exec postgres psql -U owner -d platform -c "\dt"`.
 
@@ -97,13 +122,84 @@ Expected: your user id, email, `email_verified : True` and your tenant. To try p
 
 In the /docs page, use the **Authorize** button with the `access_token` to call `/auth/me`.
 
+## 8b. Try the booking engine (Phase 3a)
+In the same terminal, after the login above. Run the commands one at a time to see each result. First keep the token for the dashboard calls:
+```
+$api = "http://localhost:8000"
+$login = @{ email = "you@example.com"; password = "a long password" } | ConvertTo-Json
+$session = Invoke-RestMethod -Method Post -Uri "$api/auth/login" -ContentType "application/json" -Body $login
+$auth = @{ Authorization = "Bearer $($session.access_token)" }
+```
+Set the business's timezone and country (the country lets customers type local phone numbers):
+```
+$settings = @{ timezone = "Asia/Kolkata"; country_code = "IN" } | ConvertTo-Json
+Invoke-RestMethod -Method Patch -Uri "$api/booking-settings" -Headers $auth -ContentType "application/json" -Body $settings
+```
+Expected: the settings, with `timezone : Asia/Kolkata`, `min_lead_minutes : 60` and `cancel_cutoff_minutes : 1440`.
+
+Add a 30-minute service with a 10-minute buffer, and a staff member who performs it and works 09:00-17:00 every day:
+```
+$service = @{ name = "Haircut"; duration_minutes = 30; buffer_minutes = 10; price_minor = 50000; currency = "INR" } | ConvertTo-Json
+$svc = Invoke-RestMethod -Method Post -Uri "$api/services" -Headers $auth -ContentType "application/json" -Body $service
+$staff = Invoke-RestMethod -Method Post -Uri "$api/staff" -Headers $auth -ContentType "application/json" -Body (@{ name = "Asha" } | ConvertTo-Json)
+$does = @{ service_ids = @($svc.id) } | ConvertTo-Json
+Invoke-RestMethod -Method Put -Uri "$api/staff/$($staff.id)/services" -Headers $auth -ContentType "application/json" -Body $does
+$week = @{ intervals = @(1..7 | ForEach-Object { @{ weekday = $_; start_time = "09:00"; end_time = "17:00" } }) } | ConvertTo-Json -Depth 3
+Invoke-RestMethod -Method Put -Uri "$api/staff/$($staff.id)/hours" -Headers $auth -ContentType "application/json" -Body $week
+```
+Expected: the staff member with the service id in `service_ids`, then the seven intervals.
+
+Now act as a customer. The public pages are addressed by the business's slug, which signup made from its name. Look it up:
+```
+$me = Invoke-RestMethod -Uri "$api/auth/me" -Headers $auth
+$slug = docker compose exec -T postgres psql -U owner -d platform -tAc "SELECT slug FROM tenants WHERE id = '$($me.tenant.id)'"
+$slug
+Invoke-RestMethod -Uri "$api/public/$slug"
+```
+Expected: a slug such as `my-salon-dda457`, then the business's name, timezone and booking rules.
+
+See the open slots two days from now, and book the first one:
+```
+$day = (Get-Date).AddDays(2).ToString("yyyy-MM-dd")
+$open = Invoke-RestMethod -Uri "$api/public/$slug/availability?service_id=$($svc.id)&from=$day"
+$open.slots | Select-Object -First 3 start_local
+$booking = @{ service_id = $svc.id; start_at = $open.slots[0].start_at; customer = @{ name = "Priya"; phone = "98765 43210" } } | ConvertTo-Json
+$key = @{ "Idempotency-Key" = [guid]::NewGuid().ToString() }
+$created = Invoke-RestMethod -Method Post -Uri "$api/public/$slug/bookings" -Headers $key -ContentType "application/json" -Body $booking
+$created
+```
+Expected:
+- the slots are `09:00`, `09:15` and `09:30` local time with `+05:30`;
+- the booking has `status : confirmed`, `start_local` ending in `T09:00:00+05:30`, `cancellable_until` 24 hours before the start, a `manage_token`, and a `manage_url` ending in `/manage#t=<the token>`.
+
+The public booking call needs an `Idempotency-Key` header (any unique 16-128 character string; a GUID is 36). Sending the same request again with the same key returns the same booking instead of booking twice.
+
+The business sees the booking, with the phone stored as `+919876543210`:
+```
+Invoke-RestMethod -Uri "$api/bookings?from=$day" -Headers $auth | Select-Object -ExpandProperty items | Format-Table start_at, customer_name, customer_phone, status
+```
+Cancel it as the customer, with the manage token:
+```
+$cancel = @{ token = $created.manage_token; reason = "Something came up" } | ConvertTo-Json
+Invoke-RestMethod -Method Post -Uri "$api/public/$slug/bookings/cancel" -ContentType "application/json" -Body $cancel
+```
+Expected: `status : cancelled`. Running the same command again fails with `{"detail":"invalid or expired link","code":"invalid_link"}`, because a manage link cancels once.
+
+Each change wrote an outbox event for Phase 4 to deliver:
+```
+docker compose exec -T postgres psql -U owner -d platform -c "SELECT event_type, payload->>'status' AS status FROM outbox_events ORDER BY created_at"
+```
+Expected: `booking.created | confirmed`, then `booking.cancelled | cancelled`.
+
+Everything else is in the /docs page: staff, services, hours, time off (`/availability-exceptions`), customers, dashboard bookings, and status changes to `completed` or `no_show`.
+
 ## 9. Run the tests
 The tests create their own throwaway database (`platform_test`), so they need the owner login. They also use Redis database 15, which keeps them away from development data in database 0. With the venv active, in `backend`:
 ```
 $env:TEST_OWNER_URL="postgresql+psycopg://owner:owner_password@localhost:5432/platform_test"
 pytest -q
 ```
-Expected: `197 passed` (about 35 seconds). Lint: `ruff check .` (install it once with `pip install ruff==0.17.7`, the version CI uses).
+Expected: `427 passed` (about 45 seconds). Lint: `ruff check .`, expected `All checks passed!`. Both tools come from `requirements-dev.txt` (step 4).
 
 ## 10. Run everything in Docker instead
 ```
@@ -150,8 +246,16 @@ git push
 | --- | --- |
 | `docker: command not found` or daemon error | Docker Desktop is not running; start it |
 | `connection refused` on 5432 or 6379 | Containers are not up; run `docker compose ps`, then `docker compose up -d postgres redis` |
-| `role auth_lookup is missing: run infra/postgres/roles.sql` | Your database predates Phase 2; run the `roles.sql` command in step 3 |
-| `role "app_user" does not exist` | The database volume was created before `roles.sql` existed; run the `roles.sql` command in step 3, or `docker compose down -v` and start again (deletes local data) |
+| `role auth_lookup is missing: run infra/postgres/roles.sql` or `role public_lookup is missing: ...` | Your database is older than that role; run the `roles.sql` commands at the start of step 5, then `alembic upgrade head` again |
+| `role "app_user" does not exist` | The database volume was created before `roles.sql` existed; run the `roles.sql` commands in step 5, or `docker compose down -v` and start again (deletes local data) |
+| Migration 0009 fails: `column "phone" of relation "customers" contains null values` | Old test customers have no phone. Delete them (`docker compose exec -T postgres psql -U owner -d platform -c "DELETE FROM customers WHERE phone IS NULL"`), or give each one a phone in `+<country><number>` form, then run `alembic upgrade head` again |
+| `ZoneInfoNotFoundError: 'No time zone found with key Asia/Kolkata'` | Windows has no built-in timezone database and `tzdata` is not installed in this venv; run `pip install -r requirements-dev.txt` |
+| `ModuleNotFoundError: phonenumbers` | Same cause: run `pip install -r requirements-dev.txt` |
+| `404 {"detail":"booking page not found"}` on `/public/...` | Wrong slug, or public booking is switched off: PATCH `/booking-settings` with `{"public_booking_enabled": true}` |
+| `400 idempotency_key_required` | Public bookings need an `Idempotency-Key` header (16-128 characters) |
+| `409 slot_unavailable` | That time is not an open slot: outside working hours, off the slot grid, already taken, or (for customers) sooner than the lead time (60 minutes) or past the horizon (60 days). Pick a `start_at` from `/availability` |
+| `409 too_late` when cancelling with a manage link | Inside the cancellation cutoff (24 hours by default). The link still works; the business can cancel from the dashboard at any time |
+| `422 invalid_phone` | The number is not a valid phone number for the business's `country_code`; include `+<country code>` or fix the digits |
 | `ModuleNotFoundError: app` | Run commands from the `backend` folder |
 | `ModuleNotFoundError` for fastapi, redis, jwt... | The venv is not active in this terminal; run `.venv\Scripts\Activate.ps1` |
 | Tests: `password authentication failed` | `TEST_OWNER_URL` is not set in this terminal |
@@ -162,4 +266,4 @@ git push
 | `EMAIL_PROVIDER=console only in development` | Set `EMAIL_PROVIDER=resend` and `RESEND_API_KEY` outside development |
 | `/health/ready` shows `"rate_limiting": "degraded"` | Redis is unreachable; start it (`docker compose up -d redis`) |
 
-Note: Docker was not available on the machine this guide was checked on. Steps 4–9 were run against PostgreSQL and Redis on the usual ports, but the `docker compose` commands themselves were not. If a step fails, send me the exact error text.
+Note: the Phase 3a steps (5 and 8b) were checked on Windows with Docker Desktop. A throwaway database received `roles.sql` through the exact command in step 5, then `alembic upgrade head`, then every command in 8b against a running API. Step 10 (everything in Docker) has not been checked on this machine. If a step fails, send me the exact error text.

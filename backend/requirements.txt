@@ -13,4 +13,3 @@ tzdata>=2024.1
 # Parses local and international phone numbers into E.164.
 phonenumbers>=8.13
 httpx2
-pytest>=8

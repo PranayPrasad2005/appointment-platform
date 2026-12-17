@@ -1,0 +1,6 @@
+# Tools for tests and lint, on top of the app's own dependencies. Install this
+# file locally and in CI (pip install -r requirements-dev.txt), so both always
+# run the same versions. The Docker image installs only requirements.txt.
+-r requirements.txt
+pytest==9.2.0
+ruff==0.17.7

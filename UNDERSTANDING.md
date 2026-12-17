@@ -122,3 +122,13 @@ They are `SECURITY DEFINER`: they run with their **owner's** rights. Because tab
 5. Why does forgot-password not look up the account in the request?
 
 Answers: 1) `FORCE ROW LEVEL SECURITY` applies policies to the table owner too, so an owner-owned function would see no rows; `auth_lookup` sees rows only through policies written for it, and nobody can log in as it. 2) So unknown and known emails take the same time; otherwise response time would reveal which emails have accounts. 3) Revoking every refresh token ends refresh tokens; moving `password_changed_at` makes `current_user` refuse every access token issued before it. 4) On a replay, `auth_rotate_refresh` revokes all of the user's sessions; rolling back would undo that. 5) A lookup, and the token and email that follow it, would take measurably longer for real accounts; queuing the same job for every address makes the request identical either way.
+
+# How Phase 3a works (booking engine backend)
+
+This section is being written as the steps land; step 9 adds the file guide and request flows.
+
+## Decisions to remember
+- **Rescheduling is cancel + create in one transaction.** Phase 3a has no "move booking" operation, and `app_user` cannot change a booking's times or staff (only its status and cancellation columns). When rescheduling is added, it cancels the old booking and creates the new one inside a single `tenant_session`, so either both happen or neither does. The no-overlap constraint checks the new slot, and the old slot is freed only if the new one is booked. The Phase 6 agent needs this: a customer asking to "move my 3 pm to Friday" must never end up with no booking or with two.
+- **The manage page must not leak its token.** `manage_url` puts the token in the URL fragment (`#t=...`), which browsers never send to the server, and the page posts it in the request body. The Phase 3b manage page must also send `Referrer-Policy: no-referrer`, so the full URL never reaches another site.
+- **Phase 4 adds a cleanup job** for expired `idempotency_keys` and for used or expired `booking_links`. Until then they only accumulate; nothing reads them after they expire.
+- **Known limitation: a phone number is not proof of identity.** A public booking attaches to the existing customer with that phone number, without proof that the person booking owns it. Existing customer data is never returned or overwritten by the public API, which limits the harm. Phase 5 adds WhatsApp one-time-code verification.

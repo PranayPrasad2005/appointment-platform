@@ -33,7 +33,7 @@ from . import limits, service
 from .availability import TenantRules, find_slots, load_rules
 from .customers import CustomerInput, tenant_region
 from .deps import day_range, utc_now
-from .errors import NotFound
+from .errors import IdempotencyKeyRequired, NotFound
 from .phones import normalize_phone
 from .schemas import (
     AvailabilityOut,
@@ -159,6 +159,7 @@ def availability(
     "/bookings",
     status_code=status.HTTP_201_CREATED,
     responses={
+        400: {"description": "idempotency_key_required"},
         404: {"description": "unknown slug, service or staff member"},
         409: {"description": "slot_unavailable or slot_taken"},
         422: {"description": "invalid input, invalid_phone, invalid_idempotency_key or idempotency_key_reused"},
@@ -174,11 +175,14 @@ def create_booking(
 ) -> PublicCreatedOut:
     """Book as a customer. The response is the same whether or not the phone was already on file.
 
-    Send an Idempotency-Key (16-128 characters): a retry returns the same
+    Idempotency-Key (16-128 characters) is required here, because a browser
+    on a bad connection retries and must not book twice: a retry returns the same
     booking (header Idempotent-Replayed: true) with a fresh manage link,
     because the raw token of the first one was never stored.
     """
     ratelimit.hit(limits.PUBLIC_BOOK_PER_IP, client_ip(request))
+    if idempotency_key is None:
+        raise IdempotencyKeyRequired
     with public_session(slug) as s:
         _check_staff(s, body.staff_id)
         phone = normalize_phone(body.customer.phone, tenant_region(s))

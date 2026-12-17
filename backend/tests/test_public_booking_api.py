@@ -80,7 +80,8 @@ def booking_body(salon, minutes=0, phone=None, name="Priya", **extra):
 
 
 def book(api, salon, body=None, key=None, **kw):
-    headers = {"Idempotency-Key": key} if key else {}
+    """POST a public booking; each call gets a fresh Idempotency-Key unless one is given."""
+    headers = {"Idempotency-Key": key or secrets.token_hex(16)}
     return api.post(f"{salon.url}/bookings", json=body or booking_body(salon, **kw), headers=headers)
 
 
@@ -117,7 +118,7 @@ def test_unknown_and_disabled_slugs_give_the_same_404_everywhere(api, app_engine
             api.get(f"/public/{slug}"),
             api.get(f"/public/{slug}/services"),
             api.get(f"/public/{slug}/availability", params={"service_id": str(salon.service), "from": str(MONDAY)}),
-            api.post(f"/public/{slug}/bookings", json=booking_body(salon)),
+            api.post(f"/public/{slug}/bookings", json=booking_body(salon), headers={"Idempotency-Key": "k" * 32}),
             api.post(f"/public/{slug}/bookings/manage", json={"token": "x" * 43}),
             api.post(f"/public/{slug}/bookings/cancel", json={"token": "x" * 43}),
         ]
@@ -223,6 +224,15 @@ def test_idempotent_retry_returns_the_same_booking_with_a_fresh_working_link(api
     other_body = {**body, "start_at": at(30)}
     r = book(api, salon, other_body, key=key)
     assert (r.status_code, r.json()["code"]) == (422, "idempotency_key_reused")
+
+
+def test_idempotency_key_is_required_and_nothing_is_booked_without_it(api, app_engine, salon):
+    r = api.post(f"{salon.url}/bookings", json=booking_body(salon))
+    assert (r.status_code, r.json()["code"]) == (400, "idempotency_key_required")
+    with tenant_session(salon.tid, bind=app_engine) as s:
+        assert s.execute(text("SELECT count(*) FROM bookings")).scalar_one() == 0
+    r = book(api, salon, key="too-short")
+    assert (r.status_code, r.json()["code"]) == (422, "invalid_idempotency_key")
 
 
 def test_invalid_phone_is_refused(api, salon):

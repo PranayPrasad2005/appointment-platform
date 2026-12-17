@@ -303,3 +303,10 @@ def test_other_tenants_bookings_and_services_are_invisible(api, salon, member, t
     assert (r.status_code, r.json()["code"]) == (404, "service_unavailable")
     params = {"service_id": salon.service, "from": DAY.isoformat()}
     assert api.get("/availability", params=params, headers=stranger.headers).status_code == 404
+
+
+def test_dashboard_booking_works_without_an_idempotency_key(api, salon):
+    # Optional here; required only on the public route (test_public_booking_api.py).
+    r = book(api, salon.owner, body(salon))
+    assert r.status_code == 201, r.text
+    assert "Idempotent-Replayed" not in r.headers

@@ -42,6 +42,10 @@ class InvalidIdempotencyKey(BookingError):
     status, code, message = 422, "invalid_idempotency_key", "Idempotency-Key must be 16-128 printable characters"
 
 
+class IdempotencyKeyRequired(BookingError):
+    status, code, message = 400, "idempotency_key_required", "send an Idempotency-Key header (16-128 characters)"
+
+
 class IdempotencyKeyReused(BookingError):
     status, code, message = 422, "idempotency_key_reused", "this Idempotency-Key was used for a different request"
 

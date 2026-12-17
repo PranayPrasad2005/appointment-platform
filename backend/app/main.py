@@ -23,7 +23,9 @@ app.include_router(public_booking_router)
 @app.exception_handler(BookingError)
 def booking_error(request: Request, exc: BookingError) -> JSONResponse:
     """Every booking refusal: its status, a human message and a stable code the frontend can switch on."""
-    return JSONResponse({"detail": exc.detail, "code": exc.code, **exc.extra}, status_code=exc.status)
+    return JSONResponse(
+        {"detail": exc.detail, "code": exc.code, **exc.extra}, status_code=exc.status, headers=exc.headers or None
+    )
 
 
 @app.exception_handler(RateLimited)

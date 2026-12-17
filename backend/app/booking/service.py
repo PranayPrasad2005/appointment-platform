@@ -12,7 +12,9 @@ import base64
 import hashlib
 import json
 import logging
+import random
 import re
+import time as _time
 import uuid
 from collections.abc import Callable
 from contextlib import AbstractContextManager
@@ -52,6 +54,12 @@ SCOPE_PUBLIC = "public.booking.create"
 _KEY_PATTERN = re.compile(r"^[\x21-\x7e]{16,128}$")  # printable ASCII, no spaces
 RETRYABLE_SQLSTATES = frozenset({"40P01", "40001"})  # deadlock_detected, serialization_failure
 MAX_ATTEMPTS = 3
+_sleep = _time.sleep  # replaced in tests
+
+
+def _backoff(attempt: int) -> float:
+    """Seconds to wait before retry number `attempt` (1, 2): random, so aborted requests do not retry in step."""
+    return random.uniform(0.01, 0.05) * attempt
 
 
 @dataclass(frozen=True)
@@ -335,7 +343,9 @@ def run_booking_transaction[T](open_session: Callable[[], AbstractContextManager
     On a retry the competing booking has usually committed, so the slot is no
     longer open: that SlotUnavailable is reported as SlotTaken, which is
     what happened. With no staff member given, the retry may instead book
-    another free one.
+    another free one. Each retry first waits a random 10-50 ms (times the
+    attempt number): requests aborted together would otherwise retry together
+    and could deadlock again. The stress script once showed exactly that.
     """
     for attempt in range(1, MAX_ATTEMPTS + 1):
         try:
@@ -350,6 +360,8 @@ def run_booking_transaction[T](open_session: Callable[[], AbstractContextManager
             if sqlstate not in RETRYABLE_SQLSTATES:
                 raise
             log.warning("booking transaction aborted with %s (attempt %d of %d)", sqlstate, attempt, MAX_ATTEMPTS)
+            if attempt < MAX_ATTEMPTS:
+                _sleep(_backoff(attempt))
     raise TryAgain
 
 

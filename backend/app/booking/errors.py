@@ -9,6 +9,7 @@ class BookingError(Exception):
     status = 400
     code = "booking_error"
     message = "the request could not be completed"
+    headers: dict[str, str] = {}  # extra response headers, e.g. Retry-After
 
     def __init__(self, message: str | None = None, **extra):
         super().__init__(message or self.message)
@@ -81,3 +82,4 @@ class DuplicatePhone(BookingError):
 class TryAgain(BookingError):
     """The database kept aborting the booking transaction (deadlock or serialization failure)."""
     status, code, message = 503, "try_again", "the booking could not be completed right now; please try again"
+    headers = {"Retry-After": "1"}  # a deadlock clears at once; a second later is plenty

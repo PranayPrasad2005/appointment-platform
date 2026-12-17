@@ -380,3 +380,10 @@ def test_three_aborts_give_a_clean_503(api, salon, monkeypatch):
     abort_first(monkeypatch, failures=3)
     r = book(api, salon)
     assert (r.status_code, r.json()["code"]) == (503, "try_again")
+    assert r.headers["Retry-After"] == "1"
+
+
+def test_other_booking_errors_carry_no_retry_after(api, salon):
+    r = book(api, salon, minutes=10)  # off the slot grid
+    assert (r.status_code, r.json()["code"]) == (409, "slot_unavailable")
+    assert "Retry-After" not in r.headers

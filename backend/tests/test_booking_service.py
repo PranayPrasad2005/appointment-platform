@@ -510,6 +510,16 @@ def test_serialization_failure_is_retried_too(app_engine, salon, monkeypatch):
     assert len(calls) == 2
 
 
+def test_retries_wait_a_random_growing_delay_and_never_after_the_last_attempt(app_engine, salon, monkeypatch):
+    waits = []
+    monkeypatch.setattr(service, "_sleep", waits.append)
+    flaky_create(monkeypatch, failures=3)
+    with pytest.raises(TryAgain):
+        create_retrying(app_engine, salon, request(salon))
+    assert len(waits) == 2  # before retries 2 and 3; giving up does not wait
+    assert 0.01 <= waits[0] <= 0.05 and 0.02 <= waits[1] <= 0.10
+
+
 def test_gives_up_after_three_attempts(app_engine, salon, monkeypatch):
     calls = flaky_create(monkeypatch, failures=3)
     with pytest.raises(TryAgain) as exc:

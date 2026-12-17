@@ -129,7 +129,7 @@ Answers: 1) `FORCE ROW LEVEL SECURITY` applies policies to the table owner too, 
 A business sets up **staff**, the **services** each one performs, weekly **working hours** and **time off**. From those, `availability.py` works out the open **slots** for a service on given days, in the business's own timezone. A **booking** takes one slot for one staff member and one **customer**, who is recognised by phone number. Bookings come from the dashboard (logged-in users) or from a **public booking page** addressed by the business's slug, with no login. Every booking change also writes an **outbox event** in the same transaction; Phase 4 delivers those as emails and reminders.
 
 ## The hard parts
-**Two people booking the same slot.** Checking "is it free?" and then inserting leaves a gap where a second request can slip in. So the database makes the final decision. `bookings_no_overlap` is an **exclusion constraint**: for one tenant and staff member, no two non-cancelled bookings may have overlapping `[start_at, blocks_until)` ranges. `blocks_until` is the end plus the service's buffer, so buffers are enforced too. When two transactions insert overlapping bookings at once, the second waits for the first. If the first commits, the second fails with an exclusion violation and the API answers `409 slot_taken`. Each insert runs in a SAVEPOINT, so when no staff member was asked for, a conflict just moves on to the next free one. Occasionally two losing inserts wait for each other in the constraint check instead, and PostgreSQL aborts one with a deadlock error (40P01). A 200-run stress test saw this in up to about 1% of raw inserts, and exactly one booking still won every race. So every booking creation runs through `run_booking_transaction`, which retries the whole transaction up to 3 times on 40P01 or 40001. The retry then sees the winner's booking and answers `409 slot_taken`, or books another free staff member. After three aborts it gives up with `503 try_again`.
+**Two people booking the same slot.** Checking "is it free?" and then inserting leaves a gap where a second request can slip in. So the database makes the final decision. `bookings_no_overlap` is an **exclusion constraint**: for one tenant and staff member, no two non-cancelled bookings may have overlapping `[start_at, blocks_until)` ranges. `blocks_until` is the end plus the service's buffer, so buffers are enforced too. When two transactions insert overlapping bookings at once, the second waits for the first. If the first commits, the second fails with an exclusion violation and the API answers `409 slot_taken`. Each insert runs in a SAVEPOINT, so when no staff member was asked for, a conflict just moves on to the next free one. Occasionally two losing inserts wait for each other in the constraint check instead, and PostgreSQL aborts one with a deadlock error (40P01). A 200-run stress test saw this in up to about 1% of raw inserts, and exactly one booking still won every race. So every booking creation runs through `run_booking_transaction`, which retries the whole transaction up to 3 times on 40P01 or 40001. The retry then sees the winner's booking and answers `409 slot_taken`, or books another free staff member. Each retry first waits a random 10-50 ms (times the attempt number), so requests aborted together do not retry together. After three aborts it gives up with `503 try_again` and `Retry-After: 1`.
 
 **Time zones and daylight saving.** Working hours and time off are local wall-clock times ("09:00-17:00 Monday"). Bookings are UTC instants. Each day's hours are converted with `zoneinfo`, date by date:
 - A local time that does not exist (the hour skipped in spring) moves forward past the gap, as PostgreSQL does.
@@ -165,6 +165,7 @@ A business sets up **staff**, the **services** each one performs, weekly **worki
 | `app/booking/public_routes.py` | `/public/{slug}/...` | No login: slug lookup, rate limits, privacy-preserving responses |
 | `app/booking/limits.py` | Public rate limits | All limits in one place, like `auth/limits.py` |
 | `app/net.py` | `client_ip`, moved unchanged from `auth/routes.py` | One proxy-aware rule for every per-IP limit |
+| `backend/scripts/stress_race.py` | Runs the booking race many times and counts every outcome by SQLSTATE | The evidence behind the deadlock retry; rerun it after touching the booking insert path |
 | `backend/requirements-dev.txt` | `requirements.txt` plus pinned pytest and Ruff | Local and CI run the same tool versions |
 | `tests/test_booking_schema.py`, `test_booking_db.py` | Migrations: cross-tenant reads and writes, constraints, privileges, the concurrent-insert race | The database guarantees hold even if application code is wrong |
 | `tests/test_availability.py` | London spring and autumn clock changes, Kolkata days, buffers, lead time, horizon, time off | Time-zone bugs show up only on a few days a year; these pin them |
@@ -206,6 +207,20 @@ A business sets up **staff**, the **services** each one performs, weekly **worki
 - Staff book only for themselves; an unlinked staff login sees no bookings and cannot book.
 - Setup and customer writes are owner and manager only.
 - These rules live in the routes and service layer. RLS keeps separating tenants.
+
+## Stress-testing the booking race
+Run `backend/scripts/stress_race.py` after any change to the booking insert path, the exclusion constraint or the retry. It repeats the race in a loop and prints every outcome by SQLSTATE: each run, several threads book the same slot at once. With the venv active, in `backend`, after a `pytest -q` run has created `platform_test` (the script uses `TEST_APP_URL` if set):
+```
+python scripts/stress_race.py db 200          # raw INSERTs, as in test_booking_db.py
+python scripts/stress_race.py service 200     # create_booking through run_booking_transaction, as the routes do
+python scripts/stress_race.py service 100 24  # 24 threads per race instead of 8
+```
+Reading the output:
+- `runs without exactly one success` must be `0`. Anything else means double booking or a lost booking: stop and investigate.
+- At the `db` level, losers fail with `23P01 ExclusionViolation` and sometimes `40P01 DeadlockDetected`; both are expected there. The measured rate was 0 to 21 deadlocks per 1,600 inserts.
+- At the `service` level, losers should see only `BookingError slot_taken`. Retries are logged as `booking transaction aborted with 40P01`. A `try_again` means three aborts in a row; it showed up once in about 2,000 runs, before the random retry delay existed.
+
+The script adds a throwaway tenant to `platform_test`; the next test run recreates that database.
 
 ## Decisions to remember
 - **Rescheduling is cancel + create in one transaction.** Phase 3a has no "move booking" operation, and `app_user` cannot change a booking's times or staff (only its status and cancellation columns). When rescheduling is added, it cancels the old booking and creates the new one inside a single `tenant_session`, so either both happen or neither does. The no-overlap constraint checks the new slot, and the old slot is freed only if the new one is booked. The Phase 6 agent needs this: a customer asking to "move my 3 pm to Friday" must never end up with no booking or with two.

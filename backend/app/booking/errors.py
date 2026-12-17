@@ -10,9 +10,10 @@ class BookingError(Exception):
     code = "booking_error"
     message = "the request could not be completed"
 
-    def __init__(self, message: str | None = None):
+    def __init__(self, message: str | None = None, **extra):
         super().__init__(message or self.message)
         self.detail = message or self.message
+        self.extra = extra  # more fields for the JSON body, e.g. existing_id
 
 
 class NotFound(BookingError):
@@ -70,5 +71,4 @@ class DuplicatePhone(BookingError):
     status, code, message = 409, "duplicate_phone", "a customer with this phone number already exists"
 
     def __init__(self, existing_id):
-        super().__init__()
-        self.existing_id = existing_id
+        super().__init__(existing_id=str(existing_id))

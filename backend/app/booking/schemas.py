@@ -1,0 +1,222 @@
+"""Request and response bodies for the booking dashboard routes.
+
+Pydantic checks shapes and ranges at the edge (a clear 422 naming the field);
+the database checks the same ranges again, so neither can drift into an
+invalid row on its own.
+"""
+import uuid
+from datetime import datetime, time
+from functools import lru_cache
+from typing import ClassVar, Literal
+from zoneinfo import available_timezones
+
+import phonenumbers
+from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
+
+Name = Field(min_length=1, max_length=200)
+
+
+@lru_cache(maxsize=1)
+def _timezones() -> frozenset[str]:
+    return frozenset(available_timezones())
+
+
+class _Patch(BaseModel):
+    """A PATCH body: fields left out stay as they are; null is refused unless the field allows it."""
+
+    model_config = ConfigDict(extra="forbid")
+    nullable: ClassVar[frozenset[str]] = frozenset()
+
+    @model_validator(mode="after")
+    def _no_null(self):
+        for field in self.model_fields_set:
+            if getattr(self, field) is None and field not in self.nullable:
+                raise ValueError(f"{field} cannot be null")
+        return self
+
+    def changes(self) -> dict:
+        return self.model_dump(include=self.model_fields_set)
+
+
+# --- settings ---------------------------------------------------------------------
+
+class BookingSettingsOut(BaseModel):
+    timezone: str
+    country_code: str | None
+    min_lead_minutes: int
+    booking_horizon_days: int
+    cancel_cutoff_minutes: int
+    slot_interval_minutes: int
+    public_booking_enabled: bool
+
+
+class BookingSettingsPatch(_Patch):
+    nullable: ClassVar[frozenset[str]] = frozenset({"country_code"})
+
+    timezone: str | None = None
+    country_code: str | None = None
+    min_lead_minutes: int | None = Field(default=None, ge=0, le=43200)
+    booking_horizon_days: int | None = Field(default=None, ge=1, le=730)
+    cancel_cutoff_minutes: int | None = Field(default=None, ge=0, le=43200)
+    slot_interval_minutes: Literal[5, 10, 15, 20, 30, 60] | None = None
+    public_booking_enabled: bool | None = None
+
+    @field_validator("timezone")
+    @classmethod
+    def _iana(cls, v):
+        if v is not None and v not in _timezones():
+            raise ValueError("not an IANA timezone name, e.g. Asia/Kolkata")
+        return v
+
+    @field_validator("country_code")
+    @classmethod
+    def _region(cls, v):
+        if v is not None and v.upper() not in phonenumbers.SUPPORTED_REGIONS:
+            raise ValueError("not a two-letter country code, e.g. IN")
+        return v.upper() if v else v
+
+
+# --- staff and services ----------------------------------------------------------------
+
+class StaffIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Name
+    active: bool = True
+    user_id: uuid.UUID | None = None
+
+
+class StaffPatch(_Patch):
+    nullable: ClassVar[frozenset[str]] = frozenset({"user_id"})
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    active: bool | None = None
+    user_id: uuid.UUID | None = None
+
+
+class StaffOut(BaseModel):
+    id: uuid.UUID
+    name: str
+    active: bool
+    user_id: uuid.UUID | None
+    service_ids: list[uuid.UUID]
+
+
+class StaffServicesIn(BaseModel):
+    service_ids: list[uuid.UUID] = Field(max_length=500)
+
+
+class ServiceIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Name
+    duration_minutes: int = Field(ge=1, le=720)
+    buffer_minutes: int = Field(default=0, ge=0, le=240)
+    price_minor: int = Field(ge=0, le=10**12)
+    currency: str = Field(pattern=r"^[A-Z]{3}$")
+    active: bool = True
+
+
+class ServicePatch(_Patch):
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    duration_minutes: int | None = Field(default=None, ge=1, le=720)
+    buffer_minutes: int | None = Field(default=None, ge=0, le=240)
+    price_minor: int | None = Field(default=None, ge=0, le=10**12)
+    currency: str | None = Field(default=None, pattern=r"^[A-Z]{3}$")
+    active: bool | None = None
+
+
+class ServiceOut(BaseModel):
+    id: uuid.UUID
+    name: str
+    duration_minutes: int
+    buffer_minutes: int
+    price_minor: int
+    currency: str
+    active: bool
+
+
+# --- hours and exceptions ----------------------------------------------------------------
+
+class HoursInterval(BaseModel):
+    weekday: int = Field(ge=1, le=7, description="ISO weekday: 1 = Monday ... 7 = Sunday")
+    start_time: time
+    end_time: time
+
+    @model_validator(mode="after")
+    def _order(self):
+        if self.start_time.tzinfo or self.end_time.tzinfo:
+            raise ValueError("working hours are local times, without an offset")
+        if self.end_time <= self.start_time:
+            raise ValueError("end_time must be after start_time (overnight shifts are not supported)")
+        return self
+
+
+class WeekIn(BaseModel):
+    intervals: list[HoursInterval] = Field(max_length=100)
+
+    @model_validator(mode="after")
+    def _no_overlap(self):
+        by_day: dict[int, list[HoursInterval]] = {}
+        for i in self.intervals:
+            by_day.setdefault(i.weekday, []).append(i)
+        for day, intervals in by_day.items():
+            intervals.sort(key=lambda i: i.start_time)
+            for a, b in zip(intervals, intervals[1:]):
+                if b.start_time < a.end_time:
+                    raise ValueError(f"intervals overlap on weekday {day}")
+        return self
+
+
+class ExceptionIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    staff_id: uuid.UUID | None = Field(default=None, description="Leave out to close the whole business")
+    starts_at: datetime = Field(description="Local time in the business's timezone, without an offset")
+    ends_at: datetime
+    reason: str | None = Field(default=None, max_length=200)
+
+    @model_validator(mode="after")
+    def _local_and_ordered(self):
+        if self.starts_at.tzinfo or self.ends_at.tzinfo:
+            raise ValueError("starts_at and ends_at are local times: leave out the offset")
+        if self.ends_at <= self.starts_at:
+            raise ValueError("ends_at must be after starts_at")
+        return self
+
+
+class ExceptionOut(BaseModel):
+    id: uuid.UUID
+    staff_id: uuid.UUID | None
+    starts_at: datetime
+    ends_at: datetime
+    reason: str | None
+
+
+# --- customers --------------------------------------------------------------------------
+
+class CustomerIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Name
+    phone: str = Field(min_length=3, max_length=40)
+    email: EmailStr | None = None
+    whatsapp_opt_in: bool = False
+
+
+class CustomerPatch(_Patch):
+    nullable: ClassVar[frozenset[str]] = frozenset({"email"})
+    name: str | None = Field(default=None, min_length=1, max_length=200)
+    phone: str | None = Field(default=None, min_length=3, max_length=40)
+    email: EmailStr | None = None
+    whatsapp_opt_in: bool | None = None
+
+
+class CustomerOut(BaseModel):
+    id: uuid.UUID
+    name: str
+    phone: str
+    email: str | None
+    whatsapp_opt_in: bool
+    created_at: datetime
+    updated_at: datetime
+
+
+class CustomerPage(BaseModel):
+    items: list[CustomerOut]
+    next_cursor: str | None = Field(description="Pass as ?cursor= for the next page; null on the last page")

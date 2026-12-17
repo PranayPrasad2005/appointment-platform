@@ -113,3 +113,31 @@ def _fresh_rate_limits():
     keys = list(redis_client().scan_iter("rl:*"))
     if keys:
         redis_client().delete(*keys)
+
+
+@pytest.fixture()
+def api(owner_engine):
+    """The FastAPI app over HTTPS (so Secure cookies would be sent too)."""
+    from fastapi.testclient import TestClient
+
+    from app.main import app
+
+    with TestClient(app, base_url="https://testserver") as c:
+        yield c
+
+
+@pytest.fixture()
+def member(make_tenant, make_user, add_member):
+    """member(role, tenant_id=None): a user with that role in a (new) tenant, and their auth headers."""
+    from types import SimpleNamespace
+
+    from app.auth.tokens import create_access_token
+
+    def _member(role="owner", tenant_id=None):
+        tid = tenant_id or make_tenant()
+        uid = make_user()
+        add_member(tid, uid, role)
+        token = create_access_token(uid, tid)
+        return SimpleNamespace(tenant_id=tid, user_id=uid, headers={"Authorization": f"Bearer {token}"})
+
+    return _member

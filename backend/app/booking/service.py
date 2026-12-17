@@ -8,6 +8,7 @@ Who may do what (staff only their own bookings, owners anything) is decided by
 the routes and passed in as restrict_staff_id; this module enforces the rules
 every caller shares.
 """
+import base64
 import hashlib
 import json
 import re
@@ -414,3 +415,64 @@ def cancel_with_link(s: Session, token: str, *, now: datetime, reason: str | Non
     if booking_id is None:
         raise InvalidLink
     return cancel_booking(s, booking_id, now=now, by_customer=True, reason=reason)
+
+
+# --- listing ----------------------------------------------------------------------------------
+
+def _encode_cursor(start_at: datetime, booking_id: uuid.UUID) -> str:
+    raw = json.dumps([start_at.isoformat(), str(booking_id)]).encode()
+    return base64.urlsafe_b64encode(raw).decode().rstrip("=")
+
+
+def _decode_cursor(cursor: str) -> tuple[datetime, uuid.UUID]:
+    try:
+        raw = base64.urlsafe_b64decode(cursor + "=" * (-len(cursor) % 4))
+        start, booking_id = json.loads(raw)
+        return datetime.fromisoformat(start), uuid.UUID(booking_id)
+    except (ValueError, TypeError):
+        raise InvalidInput("invalid cursor") from None
+
+
+def list_bookings(
+    s: Session,
+    *,
+    starts_from: datetime | None = None,
+    starts_before: datetime | None = None,
+    staff_id: uuid.UUID | None = None,
+    customer_id: uuid.UUID | None = None,
+    status: str | None = None,
+    cursor: str | None = None,
+    limit: int = 50,
+) -> tuple[list[BookingView], str | None]:
+    """Bookings by start time, a page at a time (keyset on (start_at, id)). Returns (items, next_cursor)."""
+    where, params = ["b.tenant_id = app_current_tenant()"], {"limit": limit + 1}
+    if starts_from is not None:
+        where.append("b.start_at >= :lo")
+        params["lo"] = starts_from
+    if starts_before is not None:
+        where.append("b.start_at < :hi")
+        params["hi"] = starts_before
+    if staff_id is not None:
+        where.append("b.staff_id = :staff")
+        params["staff"] = staff_id
+    if customer_id is not None:
+        where.append("b.customer_id = :customer")
+        params["customer"] = customer_id
+    if status is not None:
+        where.append("b.status = :status")
+        params["status"] = status
+    if cursor:
+        after_start, after_id = _decode_cursor(cursor)
+        where.append("(b.start_at, b.id) > (:after_start, :after_id)")
+        params.update(after_start=after_start, after_id=after_id)
+    rows = s.execute(
+        text(BOOKING_SELECT + f" WHERE {' AND '.join(where)} ORDER BY b.start_at, b.id LIMIT :limit"), params
+    ).all()
+    items = [_view(r) for r in rows[:limit]]
+    more = len(rows) > limit
+    return items, (_encode_cursor(items[-1].start_at, items[-1].id) if more else None)
+
+
+def day_start_utc(day, tz) -> datetime:
+    """The UTC instant of local midnight at the start of `day` in the tenant's timezone."""
+    return datetime.combine(day, time.min, tzinfo=tz).astimezone(UTC)

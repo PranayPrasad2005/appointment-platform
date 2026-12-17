@@ -11,7 +11,7 @@ from typing import ClassVar, Literal
 from zoneinfo import available_timezones
 
 import phonenumbers
-from pydantic import BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
+from pydantic import AwareDatetime, BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
 
 Name = Field(min_length=1, max_length=200)
 
@@ -220,3 +220,84 @@ class CustomerOut(BaseModel):
 class CustomerPage(BaseModel):
     items: list[CustomerOut]
     next_cursor: str | None = Field(description="Pass as ?cursor= for the next page; null on the last page")
+
+
+# --- availability and bookings ------------------------------------------------------------
+
+class SlotOut(BaseModel):
+    start_at: datetime = Field(description="UTC")
+    end_at: datetime = Field(description="UTC, without the buffer")
+    start_local: str = Field(description="The same instant in the business's timezone, with its offset")
+    staff_ids: list[uuid.UUID]
+
+
+class AvailabilityOut(BaseModel):
+    timezone: str
+    slots: list[SlotOut]
+
+
+class CustomerDetails(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    name: str = Name
+    phone: str = Field(min_length=3, max_length=40)
+    email: EmailStr | None = None
+
+
+class BookingIn(BaseModel):
+    """Dashboard booking. Give customer_id for a known customer, or customer details (matched by phone)."""
+
+    model_config = ConfigDict(extra="forbid")
+    service_id: uuid.UUID
+    start_at: AwareDatetime
+    staff_id: uuid.UUID | None = Field(default=None, description="Leave out to let the system pick a free staff member")
+    customer_id: uuid.UUID | None = None
+    customer: CustomerDetails | None = None
+    note: str | None = Field(default=None, max_length=1000)
+    source: Literal["staff", "chat", "voice"] = "staff"
+
+    @model_validator(mode="after")
+    def _one_customer(self):
+        if (self.customer_id is None) == (self.customer is None):
+            raise ValueError("give either customer_id or customer")
+        return self
+
+
+class CancelIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    reason: str | None = Field(default=None, max_length=500)
+
+
+class StatusIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    status: Literal["completed", "no_show"]
+
+
+class BookingOut(BaseModel):
+    id: uuid.UUID
+    service_id: uuid.UUID
+    service_name: str
+    staff_id: uuid.UUID
+    staff_name: str
+    customer_id: uuid.UUID
+    customer_name: str
+    customer_phone: str
+    customer_email: str | None
+    contact_name: str | None = Field(description="The name typed when booking, if any")
+    customer_note: str | None
+    start_at: datetime
+    end_at: datetime
+    status: str
+    source: str
+    price_minor: int
+    currency: str
+    created_by_user_id: uuid.UUID | None
+    created_at: datetime
+    cancelled_at: datetime | None
+    cancelled_by: str | None
+    cancelled_by_user_id: uuid.UUID | None
+    cancel_reason: str | None
+
+
+class BookingPage(BaseModel):
+    items: list[BookingOut]
+    next_cursor: str | None

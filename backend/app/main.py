@@ -6,6 +6,7 @@ from . import ratelimit
 from .auth.routes import router as auth_router
 from .booking.customer_routes import router as customer_router
 from .booking.errors import BookingError
+from .booking.routes import router as booking_router
 from .booking.setup_routes import router as booking_setup_router
 from .db import engine
 from .ratelimit import RateLimited
@@ -14,6 +15,7 @@ app = FastAPI(title="Appointment Platform API", version="0.1.0")
 app.include_router(auth_router)
 app.include_router(booking_setup_router)
 app.include_router(customer_router)
+app.include_router(booking_router)
 
 
 @app.exception_handler(BookingError)

@@ -5,11 +5,13 @@ Asia/Kolkata (09:00 IST = 03:30 UTC). Each test calls the service inside its
 own tenant_session, just as a route will.
 """
 import json
+import secrets
 import threading
 from datetime import UTC, datetime, timedelta
 
 import pytest
 from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
 
 from app.booking import service
 from app.booking.customers import CustomerInput
@@ -25,6 +27,7 @@ from app.booking.errors import (
     SlotUnavailable,
     StaffUnavailable,
     TooLate,
+    TryAgain,
 )
 from app.booking.phones import normalize_phone
 from app.booking.service import NewBooking
@@ -428,3 +431,102 @@ def test_restricted_to_one_staff_member_others_bookings_are_not_found(app_engine
     with pytest.raises(NotFound):
         set_status(app_engine, salon, b.id, "completed", now=NINE, restrict_staff_id=salon["ben"])
     assert cancel(app_engine, salon, b.id, restrict_staff_id=salon["asha"]).status == "cancelled"
+
+
+# --- retrying aborted transactions (deadlock 40P01, serialization failure 40001) ----------------
+# Concurrent inserts into bookings can deadlock on the exclusion check (seen in
+# a 200-run stress test of the raw insert race); PostgreSQL then aborts one
+# transaction with 40P01. These tests make the server raise the real error.
+
+def abort_with(s, sqlstate):
+    s.execute(text(f"DO $$ BEGIN RAISE EXCEPTION 'simulated abort' USING ERRCODE = '{sqlstate}'; END $$"))
+
+
+def flaky_create(monkeypatch, failures, sqlstate="40P01", before_failing=None):
+    """Make service.create_booking abort with `sqlstate` on its first `failures` calls."""
+    real, calls, competing = service.create_booking, [], []
+
+    def create_booking(s, req, **kw):
+        if competing:  # the competitor's own booking, made from before_failing: not ours to count
+            return real(s, req, **kw)
+        calls.append(req)
+        if len(calls) <= failures:
+            if before_failing:
+                competing.append(True)
+                try:
+                    before_failing()
+                finally:
+                    competing.clear()
+            abort_with(s, sqlstate)
+        return real(s, req, **kw)
+
+    monkeypatch.setattr(service, "create_booking", create_booking)
+    return calls
+
+
+def create_retrying(engine, salon, req, **kw):
+    return service.run_booking_transaction(
+        lambda: tenant_session(salon["tid"], bind=engine),
+        lambda s: service.create_booking(s, req, now=NOW, **kw),
+    )
+
+
+def test_deadlock_on_the_first_attempt_retries_and_reports_slot_taken(app_engine, salon, monkeypatch):
+    winner = {}
+    # The competing transaction commits the slot, then ours is chosen as the deadlock victim.
+    calls = flaky_create(
+        monkeypatch, failures=1,
+        before_failing=lambda: winner.setdefault("b", create(app_engine, salon, request(salon, staff="asha"))),
+    )
+    key = secrets.token_hex(16)
+    with pytest.raises(SlotTaken):
+        create_retrying(app_engine, salon, request(salon, staff="asha"), idempotency_key=key)
+    assert len(calls) == 2  # one abort, one retry
+    assert count(app_engine, salon, "bookings") == count(app_engine, salon, "outbox_events") == 1
+    assert query(app_engine, salon, "SELECT count(*) FROM idempotency_keys WHERE key = :k", k=key)[0][0] == 0
+
+
+def test_deadlock_then_a_clean_retry_books_once(app_engine, salon, monkeypatch):
+    calls = flaky_create(monkeypatch, failures=1)
+    key = secrets.token_hex(16)
+    created = create_retrying(app_engine, salon, request(salon, staff="asha"), idempotency_key=key)
+    assert len(calls) == 2 and not created.replayed and created.booking.staff_id == salon["asha"]
+    assert count(app_engine, salon, "bookings") == count(app_engine, salon, "outbox_events") == 1
+    assert count(app_engine, salon, "customers") == 1  # the aborted attempt's customer rolled back too
+
+
+def test_retry_without_a_chosen_staff_member_books_the_other_one(app_engine, salon, monkeypatch):
+    flaky_create(
+        monkeypatch, failures=1,
+        before_failing=lambda: create(app_engine, salon, request(salon, staff="asha")),
+    )
+    created = create_retrying(app_engine, salon, request(salon))
+    assert created.booking.staff_id == salon["ben"]
+
+
+def test_serialization_failure_is_retried_too(app_engine, salon, monkeypatch):
+    calls = flaky_create(monkeypatch, failures=1, sqlstate="40001")
+    create_retrying(app_engine, salon, request(salon))
+    assert len(calls) == 2
+
+
+def test_gives_up_after_three_attempts(app_engine, salon, monkeypatch):
+    calls = flaky_create(monkeypatch, failures=3)
+    with pytest.raises(TryAgain) as exc:
+        create_retrying(app_engine, salon, request(salon))
+    assert (exc.value.status, exc.value.code) == (503, "try_again")
+    assert len(calls) == service.MAX_ATTEMPTS == 3
+    assert count(app_engine, salon, "bookings") == 0
+
+
+def test_other_database_errors_are_not_retried(app_engine, salon, monkeypatch):
+    calls = flaky_create(monkeypatch, failures=1, sqlstate="23505")  # unique_violation
+    with pytest.raises(IntegrityError):
+        create_retrying(app_engine, salon, request(salon))
+    assert len(calls) == 1
+
+
+def test_slot_unavailable_on_the_first_attempt_is_not_renamed(app_engine, salon):
+    with pytest.raises(SlotUnavailable):
+        create_retrying(app_engine, salon, request(salon, start=NINE + timedelta(minutes=10)))  # off the grid
+

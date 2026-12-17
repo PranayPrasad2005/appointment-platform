@@ -199,7 +199,7 @@ The tests create their own throwaway database (`platform_test`), so they need th
 $env:TEST_OWNER_URL="postgresql+psycopg://owner:owner_password@localhost:5432/platform_test"
 pytest -q
 ```
-Expected: `427 passed` (about 45 seconds). Lint: `ruff check .`, expected `All checks passed!`. Both tools come from `requirements-dev.txt` (step 4).
+Expected: `437 passed` (about 45 seconds). Lint: `ruff check .`, expected `All checks passed!`. Both tools come from `requirements-dev.txt` (step 4).
 
 ## 10. Run everything in Docker instead
 ```
@@ -255,6 +255,7 @@ git push
 | `400 idempotency_key_required` | Public bookings need an `Idempotency-Key` header (16-128 characters) |
 | `409 slot_unavailable` | That time is not an open slot: outside working hours, off the slot grid, already taken, or (for customers) sooner than the lead time (60 minutes) or past the horizon (60 days). Pick a `start_at` from `/availability` |
 | `409 too_late` when cancelling with a manage link | Inside the cancellation cutoff (24 hours by default). The link still works; the business can cancel from the dashboard at any time |
+| `503 try_again` when booking | The database aborted the booking transaction three times in a row (deadlocks between simultaneous bookings). Nothing was booked; send the same request again with the same `Idempotency-Key` |
 | `422 invalid_phone` | The number is not a valid phone number for the business's `country_code`; include `+<country code>` or fix the digits |
 | `ModuleNotFoundError: app` | Run commands from the `backend` folder |
 | `ModuleNotFoundError` for fastapi, redis, jwt... | The venv is not active in this terminal; run `.venv\Scripts\Activate.ps1` |

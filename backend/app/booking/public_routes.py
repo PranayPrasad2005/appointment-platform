@@ -164,6 +164,7 @@ def availability(
         409: {"description": "slot_unavailable or slot_taken"},
         422: {"description": "invalid input, invalid_phone, invalid_idempotency_key or idempotency_key_reused"},
         429: {"description": "too many bookings from this IP or for this phone; see Retry-After"},
+        503: {"description": "try_again: the database aborted the booking three times in a row"},
     },
 )
 def create_booking(
@@ -183,10 +184,15 @@ def create_booking(
     ratelimit.hit(limits.PUBLIC_BOOK_PER_IP, client_ip(request))
     if idempotency_key is None:
         raise IdempotencyKeyRequired
-    with public_session(slug) as s:
+    phone_counted = False
+
+    def work(s) -> tuple[service.Created, TenantRules]:
+        nonlocal phone_counted
         _check_staff(s, body.staff_id)
         phone = normalize_phone(body.customer.phone, tenant_region(s))
-        ratelimit.hit(limits.PUBLIC_BOOK_PER_PHONE, (slug, phone))
+        if not phone_counted:  # a retried transaction is still one attempt
+            ratelimit.hit(limits.PUBLIC_BOOK_PER_PHONE, (slug, phone))
+            phone_counted = True
         req = service.NewBooking(
             service_id=body.service_id,
             start_at=body.start_at,
@@ -199,7 +205,10 @@ def create_booking(
             s, req, now=utc_now(), idempotency_key=idempotency_key,
             scope=service.SCOPE_PUBLIC, with_manage_link=True,
         )
-        rules = load_rules(s)
+        return created, load_rules(s)
+
+    # A deadlock between concurrent inserts retries the whole transaction (see run_booking_transaction).
+    created, rules = service.run_booking_transaction(lambda: public_session(slug), work)
     if created.replayed:
         response.headers["Idempotent-Replayed"] = "true"
     return PublicCreatedOut(

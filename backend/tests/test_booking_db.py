@@ -175,6 +175,16 @@ def test_second_insert_waits_for_the_first_then_fails(app_engine, owner_engine, 
 
 
 def test_concurrent_bookings_of_one_slot_exactly_one_succeeds(app_engine, shop):
+    """Eight overlapping inserts at once: exactly one commits; every other one fails.
+
+    A loser normally fails with the exclusion violation (23P01). Sometimes two
+    losers deadlock instead: each has written its row and waits for the other
+    in the constraint check, and PostgreSQL aborts one with 40P01. A 200-run
+    stress test of this race saw 0-21 deadlocks per 1,600 inserts, and exactly
+    one success in every run. That made this test flaky when it expected only
+    23P01. The app retries 40P01 (service.run_booking_transaction); here, at the
+    raw SQL level, it is simply another way to lose.
+    """
     threads_n = 8
     barrier = threading.Barrier(threads_n)
     results = []
@@ -190,6 +200,8 @@ def test_concurrent_bookings_of_one_slot_exactly_one_succeeds(app_engine, shop):
             outcome = "ok"
         except IntegrityError as exc:
             outcome = exc.orig.diag.constraint_name
+        except DBAPIError as exc:
+            outcome = exc.orig.sqlstate
         except Exception as exc:  # anything else lands in the assertion message, not a lost thread warning
             outcome = f"{type(exc).__name__}: {exc}"[:300]
         with lock:
@@ -201,7 +213,8 @@ def test_concurrent_bookings_of_one_slot_exactly_one_succeeds(app_engine, shop):
     for w in workers:
         w.join(timeout=10)
     assert not any(w.is_alive() for w in workers), f"threads still waiting after 10 s; finished: {results}"
-    assert sorted(results) == ["bookings_no_overlap"] * (threads_n - 1) + ["ok"]
+    assert len(results) == threads_n and results.count("ok") == 1, results
+    assert set(results) - {"ok"} <= {"bookings_no_overlap", "40P01"}, results
     with tenant_session(shop["tid"], bind=app_engine) as s:
         assert s.execute(text("SELECT count(*) FROM bookings")).scalar_one() == 1
 

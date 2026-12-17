@@ -345,3 +345,38 @@ def test_manage_and_cancel_share_a_limit_per_ip(api, salon, monkeypatch):
     assert manage(api, salon, "y" * 43).status_code == 400  # failures count too
     assert_429(cancel(api, salon, token))
     assert_429(manage(api, salon, token))
+
+
+# --- retried transactions ------------------------------------------------------------------------
+
+def abort_first(monkeypatch, failures=1):
+    """service.create_booking: the server aborts the first `failures` calls with 40P01 (deadlock)."""
+    from app.booking import service
+
+    real, calls = service.create_booking, []
+
+    def create_booking(s, req, **kw):
+        calls.append(req)
+        if len(calls) <= failures:
+            s.execute(text("DO $$ BEGIN RAISE EXCEPTION 'simulated' USING ERRCODE = '40P01'; END $$"))
+        return real(s, req, **kw)
+
+    monkeypatch.setattr(service, "create_booking", create_booking)
+    return calls
+
+
+def test_deadlock_is_retried_and_the_phone_limit_counts_it_once(api, salon, monkeypatch):
+    monkeypatch.setattr(limits, "PUBLIC_BOOK_PER_PHONE", Limit("public:book:phone", max=2, window=86400))
+    calls = abort_first(monkeypatch)
+    phone = random_phone()
+    first = book(api, salon, minutes=0, phone=phone)
+    assert first.status_code == 201, first.text
+    assert len(calls) == 2
+    booked(api, salon, minutes=30, phone=phone)  # the retried request counted once, so this is the second
+    assert_429(book(api, salon, minutes=60, phone=phone))
+
+
+def test_three_aborts_give_a_clean_503(api, salon, monkeypatch):
+    abort_first(monkeypatch, failures=3)
+    r = book(api, salon)
+    assert (r.status_code, r.json()["code"]) == (503, "try_again")

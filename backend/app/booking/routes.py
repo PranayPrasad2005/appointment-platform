@@ -91,6 +91,7 @@ def list_bookings(
     responses={
         409: {"description": "slot_unavailable or slot_taken"},
         422: {"description": "invalid input, invalid_phone, invalid_idempotency_key or idempotency_key_reused"},
+        503: {"description": "try_again: the database aborted the booking three times in a row"},
     },
 )
 def create_booking(
@@ -101,7 +102,7 @@ def create_booking(
 ) -> BookingOut:
     """Book a slot. Send an Idempotency-Key (16-128 characters) so a retried request cannot book twice:
     a retry returns the original booking with the header Idempotent-Replayed: true."""
-    with session_for(user) as s:
+    def work(s) -> service.Created:
         staff_id = body.staff_id
         mine = _restriction(s, user)
         if mine is not None:
@@ -119,9 +120,12 @@ def create_booking(
             customer=CustomerInput(**body.customer.model_dump()) if body.customer else None,
             note=body.note,
         )
-        created = service.create_booking(
+        return service.create_booking(
             s, req, now=utc_now(), created_by_user_id=user.user_id, idempotency_key=idempotency_key
         )
+
+    # A deadlock between concurrent inserts retries the whole transaction (see run_booking_transaction).
+    created = service.run_booking_transaction(lambda: session_for(user), work)
     if created.replayed:
         response.headers["Idempotent-Replayed"] = "true"
     return _out(created.booking)

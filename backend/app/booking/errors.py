@@ -76,3 +76,8 @@ class DuplicatePhone(BookingError):
 
     def __init__(self, existing_id):
         super().__init__(existing_id=str(existing_id))
+
+
+class TryAgain(BookingError):
+    """The database kept aborting the booking transaction (deadlock or serialization failure)."""
+    status, code, message = 503, "try_again", "the booking could not be completed right now; please try again"

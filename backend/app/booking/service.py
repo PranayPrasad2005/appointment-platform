@@ -11,14 +11,17 @@ every caller shares.
 import base64
 import hashlib
 import json
+import logging
 import re
 import uuid
+from collections.abc import Callable
+from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
 
 from psycopg import errors as pg_errors
 from sqlalchemy import text
-from sqlalchemy.exc import IntegrityError
+from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 
 from ..auth.tokens import hash_token, new_opaque_token
@@ -36,7 +39,10 @@ from .errors import (
     SlotUnavailable,
     StaffUnavailable,
     TooLate,
+    TryAgain,
 )
+
+log = logging.getLogger(__name__)
 
 SOURCES = ("web", "chat", "voice", "staff")
 CUSTOMER_SOURCES = ("web", "chat", "voice")  # lead time, horizon and the cancel cutoff bind these
@@ -44,6 +50,8 @@ IDEMPOTENCY_TTL = timedelta(hours=24)
 SCOPE_DASHBOARD = "booking.create"
 SCOPE_PUBLIC = "public.booking.create"
 _KEY_PATTERN = re.compile(r"^[\x21-\x7e]{16,128}$")  # printable ASCII, no spaces
+RETRYABLE_SQLSTATES = frozenset({"40P01", "40001"})  # deadlock_detected, serialization_failure
+MAX_ATTEMPTS = 3
 
 
 @dataclass(frozen=True)
@@ -311,6 +319,38 @@ def create_booking(
         )
     token = issue_manage_link(s, tenant_id, booking) if with_manage_link else None
     return Created(booking=booking, replayed=False, manage_token=token)
+
+
+def run_booking_transaction[T](open_session: Callable[[], AbstractContextManager[Session]], work: Callable[[Session], T]) -> T:
+    """Run work(s) in a fresh transaction, retrying it whole on a deadlock or serialization failure.
+
+    Why: concurrent inserts into bookings are checked by the exclusion
+    constraint after each one is written, so two of them can each wait for
+    the other; PostgreSQL then aborts one with 40P01 (deadlock_detected).
+    That is a "try again", not a bug. Every route that creates bookings runs
+    create_booking through this, at most MAX_ATTEMPTS times; nothing of a
+    failed attempt survives (the transaction rolls back), so the work must
+    not have side effects outside the database it cannot repeat.
+
+    On a retry the competing booking has usually committed, so the slot is no
+    longer open: that SlotUnavailable is reported as SlotTaken, which is
+    what happened. With no staff member given, the retry may instead book
+    another free one.
+    """
+    for attempt in range(1, MAX_ATTEMPTS + 1):
+        try:
+            with open_session() as s:
+                return work(s)
+        except SlotUnavailable:
+            if attempt > 1:
+                raise SlotTaken from None
+            raise
+        except DBAPIError as exc:
+            sqlstate = getattr(exc.orig, "sqlstate", None)
+            if sqlstate not in RETRYABLE_SQLSTATES:
+                raise
+            log.warning("booking transaction aborted with %s (attempt %d of %d)", sqlstate, attempt, MAX_ATTEMPTS)
+    raise TryAgain
 
 
 # --- cancel and status ------------------------------------------------------------------

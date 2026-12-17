@@ -310,3 +310,20 @@ def test_dashboard_booking_works_without_an_idempotency_key(api, salon):
     r = book(api, salon.owner, body(salon))
     assert r.status_code == 201, r.text
     assert "Idempotent-Replayed" not in r.headers
+
+
+def test_dashboard_create_retries_a_deadlocked_transaction(api, salon, monkeypatch):
+    from app.booking import service
+
+    real, calls = service.create_booking, []
+
+    def create_booking(s, req, **kw):
+        calls.append(req)
+        if len(calls) == 1:
+            s.execute(text("DO $$ BEGIN RAISE EXCEPTION 'simulated' USING ERRCODE = '40P01'; END $$"))
+        return real(s, req, **kw)
+
+    monkeypatch.setattr(service, "create_booking", create_booking)
+    r = book(api, salon.owner, body(salon))
+    assert r.status_code == 201, r.text
+    assert len(calls) == 2

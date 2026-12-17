@@ -145,3 +145,86 @@ def test_removing_the_membership_unlinks_but_keeps_the_staff_member(app_engine, 
 def test_service_values_are_checked(app_engine, make_tenant, kwargs):
     with pytest.raises(IntegrityError):
         add_service(app_engine, make_tenant(), **kwargs)
+
+
+# --- working hours (0008) -----------------------------------------------------
+
+def add_hours(engine, tid, staff_id, weekday, start, end):
+    with tenant_session(tid, bind=engine) as s:
+        s.execute(
+            text(
+                "INSERT INTO staff_working_hours (tenant_id, staff_id, weekday, start_time, end_time) "
+                "VALUES (:t, :st, :w, :a, :b)"
+            ),
+            {"t": tid, "st": staff_id, "w": weekday, "a": start, "b": end},
+        )
+
+
+def add_exception(engine, tid, starts, ends, staff_id=None):
+    with tenant_session(tid, bind=engine) as s:
+        s.execute(
+            text(
+                "INSERT INTO availability_exceptions (tenant_id, staff_id, starts_at, ends_at) "
+                "VALUES (:t, :st, :a, :b)"
+            ),
+            {"t": tid, "st": staff_id, "a": starts, "b": ends},
+        )
+
+
+def test_split_shift_and_touching_intervals_are_allowed(app_engine, make_tenant):
+    tid = make_tenant()
+    staff = add_staff(app_engine, tid)
+    add_hours(app_engine, tid, staff, 1, "09:00", "12:00")
+    add_hours(app_engine, tid, staff, 1, "12:00", "13:00")  # half-open ranges: touching is fine
+    add_hours(app_engine, tid, staff, 1, "14:00", "18:00")
+    assert count(app_engine, tid, "staff_working_hours") == 3
+
+
+def test_overlapping_hours_for_one_staff_member_and_day_are_rejected(app_engine, make_tenant):
+    tid = make_tenant()
+    staff, other = add_staff(app_engine, tid), add_staff(app_engine, tid, name="Ben")
+    add_hours(app_engine, tid, staff, 1, "09:00", "12:00")
+    add_hours(app_engine, tid, staff, 2, "10:00", "11:00")  # another day
+    add_hours(app_engine, tid, other, 1, "10:00", "11:00")  # another staff member
+    with pytest.raises(IntegrityError) as exc:
+        add_hours(app_engine, tid, staff, 1, "11:30", "15:00")
+    assert exc.value.orig.diag.constraint_name == "staff_working_hours_no_overlap"
+
+
+@pytest.mark.parametrize("weekday,start,end", [(0, "09:00", "10:00"), (8, "09:00", "10:00"), (1, "17:00", "09:00")])
+def test_hours_values_are_checked(app_engine, make_tenant, weekday, start, end):
+    tid = make_tenant()
+    with pytest.raises(IntegrityError):
+        add_hours(app_engine, tid, add_staff(app_engine, tid), weekday, start, end)
+
+
+def test_exception_may_cover_whole_business_or_one_staff_member(app_engine, make_tenant):
+    tid = make_tenant()
+    add_exception(app_engine, tid, "2026-12-25 00:00", "2026-12-26 00:00")
+    add_exception(app_engine, tid, "2026-12-24 13:00", "2026-12-24 18:00", staff_id=add_staff(app_engine, tid))
+    assert count(app_engine, tid, "availability_exceptions") == 2
+    with pytest.raises(IntegrityError):
+        add_exception(app_engine, tid, "2026-12-24 18:00", "2026-12-24 13:00")
+
+
+def test_hours_and_exceptions_are_isolated_by_tenant(app_engine, make_tenant):
+    a, b = make_tenant(), make_tenant()
+    their_staff = add_staff(app_engine, b)
+    add_hours(app_engine, b, their_staff, 1, "09:00", "17:00")
+    add_exception(app_engine, b, "2026-12-25 00:00", "2026-12-26 00:00")
+    for table in ["staff_working_hours", "availability_exceptions"]:
+        assert count(app_engine, a, table) == 0, table
+        with tenant_session(a, bind=app_engine) as s:
+            assert s.execute(text(f"DELETE FROM {table}")).rowcount == 0, table
+        assert count(app_engine, b, table) == 1, table
+    # Writing B's rows from A: RLS refuses tenant_id = B ...
+    with pytest.raises(DBAPIError), tenant_session(a, bind=app_engine) as s:
+        s.execute(
+            text("INSERT INTO availability_exceptions (tenant_id, starts_at, ends_at) VALUES (:b, now(), now() + interval '1 hour')"),
+            {"b": b},
+        )
+    # ... and with tenant_id = A, the composite key refuses B's staff member.
+    with pytest.raises(IntegrityError):
+        add_hours(app_engine, a, their_staff, 1, "09:00", "17:00")
+    with pytest.raises(IntegrityError):
+        add_exception(app_engine, a, "2026-12-24 13:00", "2026-12-24 18:00", staff_id=their_staff)

@@ -116,6 +116,75 @@ def test_auth_functions_are_definer_owned_by_auth_lookup_and_only_app_user_may_c
         assert callers == ["app_user"], name
 
 
+# --- public_lookup (migration 0011) ---------------------------------------------
+
+PUBLIC_FUNCTIONS = {"public_tenant_by_slug"}
+
+
+def test_public_lookup_role_cannot_log_in_or_bypass_rls_and_app_user_is_not_a_member(owner_engine, app_engine):
+    with owner_engine.connect() as c:
+        row = c.execute(
+            text("SELECT rolcanlogin, rolbypassrls, rolsuper FROM pg_roles WHERE rolname = 'public_lookup'")
+        ).one()
+        assert row == (False, False, False)
+        assert c.execute(text("SELECT pg_has_role('app_user', 'public_lookup', 'MEMBER')")).scalar_one() is False
+    with pytest.raises(DBAPIError), app_engine.connect() as c:
+        c.execute(text("SET ROLE public_lookup"))
+
+
+def test_public_functions_are_definer_owned_by_public_lookup_and_only_app_user_may_call(owner_engine):
+    with owner_engine.connect() as c:
+        rows = c.execute(
+            text(
+                """
+                SELECT p.proname, pg_get_userbyid(p.proowner), p.prosecdef, p.proconfig,
+                       array(SELECT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END
+                             FROM aclexplode(p.proacl) a
+                             WHERE a.privilege_type = 'EXECUTE' AND a.grantee <> p.proowner)
+                FROM pg_proc p WHERE p.proname LIKE 'public\\_%'
+                """
+            )
+        ).all()
+    assert {r[0] for r in rows} == PUBLIC_FUNCTIONS
+    for name, owner, definer, config, callers in rows:
+        assert owner == "public_lookup", name
+        assert definer is True, name
+        assert config == ["search_path=public, pg_temp"], name
+        assert callers == ["app_user"], name
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT whatsapp_phone_id FROM tenants",  # tenants columns beyond the five it needs
+        "SELECT password_hash FROM users",
+        "SELECT id FROM customers",
+        "SELECT id FROM bookings",
+    ],
+)
+def test_public_lookup_reads_only_five_tenant_columns(owner_engine, sql):
+    with pytest.raises(DBAPIError), owner_engine.connect() as c:
+        c.execute(text("SET ROLE public_lookup"))
+        c.execute(text(sql))
+
+
+def test_public_tenant_by_slug_returns_only_enabled_tenants_and_minimal_columns(owner_engine, app_engine, make_tenant):
+    on, off = make_tenant("on"), make_tenant("off")
+    with owner_engine.begin() as c:
+        c.execute(text("UPDATE tenants SET public_booking_enabled = false WHERE id = :id"), {"id": off})
+        slugs = dict(c.execute(text("SELECT id, slug FROM tenants WHERE id IN (:a, :b)"), {"a": on, "b": off}).all())
+
+    def lookup(slug):
+        with scoped_session(bind=app_engine) as s:  # no tenant set: plain RLS would show nothing
+            return s.execute(text("SELECT * FROM public_tenant_by_slug(:s)"), {"s": slug}).mappings().all()
+
+    found = lookup(slugs[on])
+    assert len(found) == 1 and set(found[0]) == {"id", "name", "timezone"} and found[0]["id"] == on
+    assert lookup(slugs[off]) == []
+    assert lookup("no-such-slug") == []
+    assert lookup("%") == []  # compared with =, not LIKE
+
+
 # --- users and memberships --------------------------------------------------
 
 def test_email_is_unique_across_all_tenants_ignoring_case(make_user):

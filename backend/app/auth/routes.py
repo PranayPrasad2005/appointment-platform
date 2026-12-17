@@ -18,6 +18,7 @@ from ..email.jobs import (
     queue_reset_request,
     queue_verify_email,
 )
+from ..net import client_ip as _client_ip
 from . import limits, service
 from .deps import CurrentUser, current_user
 from .passwords import hash_password, needs_rehash, verify_password
@@ -40,12 +41,6 @@ from .tokens import InvalidAccessToken, create_access_token, create_selection_to
 router = APIRouter(prefix="/auth", tags=["auth"])
 
 REFRESH_COOKIE = "refresh_token"
-
-
-def _client_ip(request: Request) -> str:
-    # Behind the reverse proxy this must be the real client: run uvicorn with
-    # --proxy-headers and --forwarded-allow-ips set to the proxy's address.
-    return request.client.host if request.client else "unknown"
 
 
 def _set_refresh_cookie(response: Response, token: str) -> None:

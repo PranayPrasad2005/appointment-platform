@@ -6,6 +6,7 @@ from . import ratelimit
 from .auth.routes import router as auth_router
 from .booking.customer_routes import router as customer_router
 from .booking.errors import BookingError
+from .booking.public_routes import router as public_booking_router
 from .booking.routes import router as booking_router
 from .booking.setup_routes import router as booking_setup_router
 from .db import engine
@@ -16,6 +17,7 @@ app.include_router(auth_router)
 app.include_router(booking_setup_router)
 app.include_router(customer_router)
 app.include_router(booking_router)
+app.include_router(public_booking_router)
 
 
 @app.exception_handler(BookingError)

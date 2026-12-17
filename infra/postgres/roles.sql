@@ -10,4 +10,10 @@ BEGIN
   IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'auth_lookup') THEN
     CREATE ROLE auth_lookup NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
   END IF;
+  -- Owns the public slug lookup (migration 0011). Separate from auth_lookup,
+  -- so an unauthenticated public endpoint never runs as a role that can read
+  -- password hashes. Same limits: no login, no RLS bypass, no members.
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'public_lookup') THEN
+    CREATE ROLE public_lookup NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
+  END IF;
 END $$;

@@ -1,4 +1,4 @@
-"""Request and response bodies for the booking dashboard routes.
+"""Request and response bodies for the booking routes: dashboard and public.
 
 Pydantic checks shapes and ranges at the edge (a clear 422 naming the field);
 the database checks the same ranges again, so neither can drift into an
@@ -301,3 +301,68 @@ class BookingOut(BaseModel):
 class BookingPage(BaseModel):
     items: list[BookingOut]
     next_cursor: str | None
+
+
+# --- public booking pages (no login) -------------------------------------------------------
+# These never carry stored customer fields: a response must look the same
+# whether the phone given was already on file or not (see public_routes.py).
+
+ManageToken = Field(min_length=20, max_length=200)
+
+
+class PublicInfoOut(BaseModel):
+    name: str
+    timezone: str
+    min_lead_minutes: int
+    booking_horizon_days: int
+    cancel_cutoff_minutes: int
+
+
+class PublicStaffOut(BaseModel):
+    id: uuid.UUID
+    name: str
+
+
+class PublicServiceOut(BaseModel):
+    id: uuid.UUID
+    name: str
+    duration_minutes: int
+    price_minor: int
+    currency: str
+    staff: list[PublicStaffOut] = Field(description="Active staff who perform it; pick one or leave staff_id out")
+
+
+class PublicBookingIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    service_id: uuid.UUID
+    start_at: AwareDatetime
+    staff_id: uuid.UUID | None = Field(default=None, description="Leave out for any free staff member")
+    customer: CustomerDetails
+    note: str | None = Field(default=None, max_length=1000)
+
+
+class PublicBookingOut(BaseModel):
+    booking_id: uuid.UUID
+    status: str
+    service_name: str
+    staff_name: str
+    start_at: datetime
+    end_at: datetime
+    start_local: str
+    cancellable_until: datetime = Field(description="After this, online cancellation is refused (too_late)")
+
+
+class PublicCreatedOut(PublicBookingOut):
+    manage_token: str = Field(description="Shown once; only its hash is stored")
+    manage_url: str = Field(description="The token is in the #fragment, so it never reaches a server log")
+
+
+class PublicManageIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    token: str = ManageToken
+
+
+class PublicCancelIn(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    token: str = ManageToken
+    reason: str | None = Field(default=None, max_length=500)

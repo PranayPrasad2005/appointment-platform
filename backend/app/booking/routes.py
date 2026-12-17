@@ -15,8 +15,7 @@ from ..auth.deps import CurrentUser, current_user
 from . import service
 from .availability import find_slots, load_rules
 from .customers import CustomerInput
-from .deps import MANAGERS, own_staff_id, session_for, utc_now
-from .errors import InvalidInput
+from .deps import MANAGERS, day_range, own_staff_id, session_for, utc_now
 from .schemas import AvailabilityOut, BookingIn, BookingOut, BookingPage, CancelIn, SlotOut, StatusIn
 
 router = APIRouter(tags=["bookings"])
@@ -36,15 +35,6 @@ def _out(view: service.BookingView) -> BookingOut:
     return BookingOut(**asdict(view))
 
 
-def _days(first: date, last: date | None, max_days: int) -> tuple[date, date]:
-    last = last or first
-    if last < first:
-        raise InvalidInput("'to' is before 'from'")
-    if (last - first).days >= max_days:
-        raise InvalidInput(f"at most {max_days} days at a time")
-    return first, last
-
-
 @router.get("/availability")
 def availability(
     service_id: uuid.UUID,
@@ -54,7 +44,7 @@ def availability(
     user: CurrentUser = Depends(current_user),
 ) -> AvailabilityOut:
     """Open slots for a dashboard booking: no lead time or horizon, up to 15 minutes in the past."""
-    first, last = _days(from_, to, MAX_DASHBOARD_DAYS)
+    first, last = day_range(from_, to, MAX_DASHBOARD_DAYS)
     with session_for(user) as s:
         rules = load_rules(s)
         slots = find_slots(

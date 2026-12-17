@@ -4,33 +4,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from app.db import tenant_session
-
-
-def add_staff(engine, tid, name="Asha", user_id=None):
-    with tenant_session(tid, bind=engine) as s:
-        return s.execute(
-            text("INSERT INTO staff_members (tenant_id, name, user_id) VALUES (:t, :n, :u) RETURNING id"),
-            {"t": tid, "n": name, "u": user_id},
-        ).scalar_one()
-
-
-def add_service(engine, tid, name="Haircut", duration=30, buffer=0, price=50000, currency="INR"):
-    with tenant_session(tid, bind=engine) as s:
-        return s.execute(
-            text(
-                "INSERT INTO services (tenant_id, name, duration_minutes, buffer_minutes, price_minor, currency) "
-                "VALUES (:t, :n, :d, :b, :p, :c) RETURNING id"
-            ),
-            {"t": tid, "n": name, "d": duration, "b": buffer, "p": price, "c": currency},
-        ).scalar_one()
-
-
-def link(engine, tid, staff_id, service_id):
-    with tenant_session(tid, bind=engine) as s:
-        s.execute(
-            text("INSERT INTO staff_services (tenant_id, staff_id, service_id) VALUES (:t, :st, :sv)"),
-            {"t": tid, "st": staff_id, "sv": service_id},
-        )
+from booking_factories import add_service, add_staff, link
 
 
 def count(engine, tid, table):

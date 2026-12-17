@@ -1,4 +1,6 @@
 """Cross-tenant tests: these must fail loudly if isolation ever breaks."""
+import random
+
 import pytest
 from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
@@ -6,7 +8,13 @@ from sqlalchemy.exc import DBAPIError
 from app.db import tenant_session
 
 
+def random_phone():
+    """A valid E.164 number (customers.phone is required since migration 0009)."""
+    return f"+4477009{random.randint(0, 99999):05d}"
+
+
 def add_customer(engine, tid, name, phone=None):
+    phone = phone or random_phone()
     with tenant_session(tid, bind=engine) as s:
         return s.execute(
             text("INSERT INTO customers (tenant_id, name, phone) VALUES (:t, :n, :p) RETURNING id"),
@@ -40,8 +48,8 @@ def test_cannot_insert_row_for_another_tenant(app_engine, make_tenant):
     with pytest.raises(DBAPIError):
         with tenant_session(a, bind=app_engine) as s:
             s.execute(
-                text("INSERT INTO customers (tenant_id, name) VALUES (:t, 'Sneaky')"),
-                {"t": b},
+                text("INSERT INTO customers (tenant_id, name, phone) VALUES (:t, 'Sneaky', :p)"),
+                {"t": b, "p": random_phone()},
             )
     assert names(app_engine, b) == set()
 

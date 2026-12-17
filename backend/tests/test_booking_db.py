@@ -190,6 +190,8 @@ def test_concurrent_bookings_of_one_slot_exactly_one_succeeds(app_engine, shop):
             outcome = "ok"
         except IntegrityError as exc:
             outcome = exc.orig.diag.constraint_name
+        except Exception as exc:  # anything else lands in the assertion message, not a lost thread warning
+            outcome = f"{type(exc).__name__}: {exc}"[:300]
         with lock:
             results.append(outcome)
 
@@ -198,6 +200,7 @@ def test_concurrent_bookings_of_one_slot_exactly_one_succeeds(app_engine, shop):
         w.start()
     for w in workers:
         w.join(timeout=10)
+    assert not any(w.is_alive() for w in workers), f"threads still waiting after 10 s; finished: {results}"
     assert sorted(results) == ["bookings_no_overlap"] * (threads_n - 1) + ["ok"]
     with tenant_session(shop["tid"], bind=app_engine) as s:
         assert s.execute(text("SELECT count(*) FROM bookings")).scalar_one() == 1

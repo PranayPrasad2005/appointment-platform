@@ -396,6 +396,29 @@ def test_status_changes_only_after_the_start(app_engine, salon):
         cancel(app_engine, salon, b.id)
 
 
+@pytest.mark.parametrize("status", ["completed", "no_show"])
+def test_status_change_writes_one_outbox_event_without_personal_data(app_engine, salon, status):
+    b = create(app_engine, salon, request(salon, phone="98765 43210", name="Priya")).booking
+    set_status(app_engine, salon, b.id, status, now=NINE + timedelta(minutes=5))
+    events = query(app_engine, salon, "SELECT event_type, aggregate_id, payload FROM outbox_events ORDER BY created_at")
+    assert [e.event_type for e in events] == ["booking.created", f"booking.{status}"]
+    assert events[1].aggregate_id == b.id
+    assert events[1].payload["status"] == status and events[1].payload["booking_id"] == str(b.id)
+    raw = json.dumps(events[1].payload)
+    assert "Priya" not in raw and "98765" not in raw
+
+
+def test_refused_status_change_writes_no_event(app_engine, salon):
+    b = create(app_engine, salon).booking
+    with pytest.raises(InvalidTransition):
+        set_status(app_engine, salon, b.id, "completed", now=NINE - timedelta(minutes=1))
+    set_status(app_engine, salon, b.id, "completed", now=NINE + timedelta(minutes=5))
+    with pytest.raises(InvalidTransition):  # already terminal
+        set_status(app_engine, salon, b.id, "no_show", now=NINE + timedelta(minutes=6))
+    types = [r[0] for r in query(app_engine, salon, "SELECT event_type FROM outbox_events")]
+    assert sorted(types) == ["booking.completed", "booking.created"]
+
+
 def test_restricted_to_one_staff_member_others_bookings_are_not_found(app_engine, salon):
     b = create(app_engine, salon, request(salon, staff="asha")).booking
     with pytest.raises(NotFound), tenant_session(salon["tid"], bind=app_engine) as s:

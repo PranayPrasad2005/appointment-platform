@@ -279,14 +279,14 @@ def add_key(engine, tid, key, booking_id=None):
         )
 
 
-def add_event(engine, tid, booking_id):
+def add_event(engine, tid, booking_id, event_type="booking.created"):
     with tenant_session(tid, bind=engine) as s:
         s.execute(
             text(
                 "INSERT INTO outbox_events (tenant_id, event_type, aggregate_id, payload) "
-                "VALUES (:t, 'booking.created', :b, '{}'::jsonb)"
+                "VALUES (:t, :type, :b, '{}'::jsonb)"
             ),
-            {"t": tid, "b": booking_id},
+            {"t": tid, "b": booking_id, "type": event_type},
         )
 
 
@@ -314,6 +314,19 @@ def test_idempotency_key_is_unique_per_tenant_and_scope(app_engine, make_tenant,
     with pytest.raises(IntegrityError) as exc:
         add_key(app_engine, shop["tid"], key)
     assert constraint_of(exc) == "idempotency_keys_key"
+
+
+@pytest.mark.parametrize(
+    "event_type", ["booking.created", "booking.cancelled", "booking.completed", "booking.no_show"]
+)
+def test_outbox_accepts_the_four_booking_events(app_engine, shop, event_type):
+    add_event(app_engine, shop["tid"], book(app_engine, shop, T10), event_type)  # 0010 added the last two
+
+
+def test_outbox_refuses_unknown_event_types(app_engine, shop):
+    with pytest.raises(IntegrityError) as exc:
+        add_event(app_engine, shop["tid"], book(app_engine, shop, T10), "booking.rescheduled")
+    assert constraint_of(exc) == "outbox_events_event_type"
 
 
 @pytest.mark.parametrize("sql", ["UPDATE outbox_events SET published_at = now()", "DELETE FROM outbox_events"])

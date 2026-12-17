@@ -14,6 +14,9 @@ from sqlalchemy.orm import Session
 
 BOOKING_CREATED = "booking.created"
 BOOKING_CANCELLED = "booking.cancelled"
+BOOKING_COMPLETED = "booking.completed"  # Phase 4: review request
+BOOKING_NO_SHOW = "booking.no_show"  # Phase 4: no-show follow-up
+STATUS_EVENTS = {"completed": BOOKING_COMPLETED, "no_show": BOOKING_NO_SHOW}
 
 
 def booking_payload(view) -> dict:

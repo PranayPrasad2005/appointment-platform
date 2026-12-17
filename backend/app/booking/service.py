@@ -370,7 +370,7 @@ def cancel_booking(
 def set_status(
     s: Session, booking_id: uuid.UUID, status: str, *, now: datetime, restrict_staff_id: uuid.UUID | None = None
 ) -> BookingView:
-    """Mark a confirmed booking completed or no_show, once it has started."""
+    """Mark a confirmed booking completed or no_show, once it has started, and write its outbox event."""
     if status not in ("completed", "no_show"):
         raise InvalidInput("status must be completed or no_show")
     row = _lock(s, booking_id, restrict_staff_id)
@@ -382,7 +382,9 @@ def set_status(
         text("UPDATE bookings SET status = :st, updated_at = :now WHERE id = :id"),
         {"st": status, "now": now, "id": booking_id},
     )
-    return get_booking(s, booking_id)
+    booking = get_booking(s, booking_id)
+    outbox.add_event(s, _current_tenant(s), outbox.STATUS_EVENTS[status], booking.id, outbox.booking_payload(booking))
+    return booking
 
 
 # --- manage links -------------------------------------------------------------------------

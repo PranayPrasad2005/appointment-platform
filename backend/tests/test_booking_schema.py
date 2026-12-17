@@ -4,7 +4,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError, IntegrityError
 
 from app.db import tenant_session
-from booking_factories import add_service, add_staff, link
+from booking_factories import add_exception, add_hours, add_service, add_staff, link
 
 
 def count(engine, tid, table):
@@ -122,28 +122,6 @@ def test_service_values_are_checked(app_engine, make_tenant, kwargs):
 
 
 # --- working hours (0008) -----------------------------------------------------
-
-def add_hours(engine, tid, staff_id, weekday, start, end):
-    with tenant_session(tid, bind=engine) as s:
-        s.execute(
-            text(
-                "INSERT INTO staff_working_hours (tenant_id, staff_id, weekday, start_time, end_time) "
-                "VALUES (:t, :st, :w, :a, :b)"
-            ),
-            {"t": tid, "st": staff_id, "w": weekday, "a": start, "b": end},
-        )
-
-
-def add_exception(engine, tid, starts, ends, staff_id=None):
-    with tenant_session(tid, bind=engine) as s:
-        s.execute(
-            text(
-                "INSERT INTO availability_exceptions (tenant_id, staff_id, starts_at, ends_at) "
-                "VALUES (:t, :st, :a, :b)"
-            ),
-            {"t": tid, "st": staff_id, "a": starts, "b": ends},
-        )
-
 
 def test_split_shift_and_touching_intervals_are_allowed(app_engine, make_tenant):
     tid = make_tenant()

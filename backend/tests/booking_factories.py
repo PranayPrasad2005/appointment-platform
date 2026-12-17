@@ -77,3 +77,25 @@ def cancel(engine, tid, booking_id):
             ),
             {"id": booking_id},
         )
+
+
+def add_hours(engine, tid, staff_id, weekday, start, end):
+    with tenant_session(tid, bind=engine) as s:
+        s.execute(
+            text(
+                "INSERT INTO staff_working_hours (tenant_id, staff_id, weekday, start_time, end_time) "
+                "VALUES (:t, :st, :w, :a, :b)"
+            ),
+            {"t": tid, "st": staff_id, "w": weekday, "a": start, "b": end},
+        )
+
+
+def add_exception(engine, tid, starts, ends, staff_id=None):
+    with tenant_session(tid, bind=engine) as s:
+        s.execute(
+            text(
+                "INSERT INTO availability_exceptions (tenant_id, staff_id, starts_at, ends_at) "
+                "VALUES (:t, :st, :a, :b)"
+            ),
+            {"t": tid, "st": staff_id, "a": starts, "b": ends},
+        )

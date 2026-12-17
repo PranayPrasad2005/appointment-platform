@@ -1,0 +1,416 @@
+"""Booking rules: create, cancel, change status. Every function runs in the caller's tenant_session.
+
+The caller owns the transaction: a raised BookingError rolls back everything
+this module wrote in it (the booking, its outbox event, its idempotency key,
+a consumed manage link). That is what makes "all or nothing" hold.
+
+Who may do what (staff only their own bookings, owners anything) is decided by
+the routes and passed in as restrict_staff_id; this module enforces the rules
+every caller shares.
+"""
+import hashlib
+import json
+import re
+import uuid
+from dataclasses import dataclass
+from datetime import UTC, datetime, time, timedelta
+
+from psycopg import errors as pg_errors
+from sqlalchemy import text
+from sqlalchemy.exc import IntegrityError
+from sqlalchemy.orm import Session
+
+from ..auth.tokens import hash_token, new_opaque_token
+from . import outbox
+from .availability import candidate_staff, find_slots, load_rules, load_service
+from .customers import CustomerInput, find_or_create
+from .errors import (
+    IdempotencyKeyReused,
+    InvalidIdempotencyKey,
+    InvalidInput,
+    InvalidLink,
+    InvalidTransition,
+    NotFound,
+    SlotTaken,
+    SlotUnavailable,
+    StaffUnavailable,
+    TooLate,
+)
+
+SOURCES = ("web", "chat", "voice", "staff")
+CUSTOMER_SOURCES = ("web", "chat", "voice")  # lead time, horizon and the cancel cutoff bind these
+IDEMPOTENCY_TTL = timedelta(hours=24)
+SCOPE_DASHBOARD = "booking.create"
+SCOPE_PUBLIC = "public.booking.create"
+_KEY_PATTERN = re.compile(r"^[\x21-\x7e]{16,128}$")  # printable ASCII, no spaces
+
+
+@dataclass(frozen=True)
+class NewBooking:
+    service_id: uuid.UUID
+    start_at: datetime
+    source: str
+    staff_id: uuid.UUID | None = None
+    customer_id: uuid.UUID | None = None  # an existing customer (dashboard), or ...
+    customer: CustomerInput | None = None  # ... contact details, matched by phone
+    note: str | None = None
+
+    def fingerprint(self) -> str:
+        """SHA-256 of the request, to tell a retry from a different request under the same key."""
+        body = {
+            "service_id": str(self.service_id),
+            "start_at": self.start_at.astimezone(UTC).isoformat(),
+            "source": self.source,
+            "staff_id": str(self.staff_id) if self.staff_id else None,
+            "customer_id": str(self.customer_id) if self.customer_id else None,
+            "customer": [self.customer.name, self.customer.phone, self.customer.email] if self.customer else None,
+            "note": self.note,
+        }
+        return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
+
+
+@dataclass(frozen=True)
+class BookingView:
+    id: uuid.UUID
+    service_id: uuid.UUID
+    service_name: str
+    staff_id: uuid.UUID
+    staff_name: str
+    customer_id: uuid.UUID
+    customer_name: str
+    customer_phone: str
+    customer_email: str | None
+    contact_name: str | None
+    customer_note: str | None
+    start_at: datetime
+    end_at: datetime
+    status: str
+    source: str
+    price_minor: int
+    currency: str
+    created_by_user_id: uuid.UUID | None
+    created_at: datetime
+    cancelled_at: datetime | None
+    cancelled_by: str | None
+    cancelled_by_user_id: uuid.UUID | None
+    cancel_reason: str | None
+
+
+@dataclass(frozen=True)
+class Created:
+    booking: BookingView
+    replayed: bool  # True: an earlier request with this Idempotency-Key made it
+    manage_token: str | None  # raw token for the manage link, when one was asked for
+
+
+BOOKING_SELECT = """
+    SELECT b.id, b.service_id, sv.name AS service_name, b.staff_id, st.name AS staff_name,
+           b.customer_id, c.name AS customer_name, c.phone AS customer_phone, c.email AS customer_email,
+           b.contact_name, b.customer_note, b.start_at, b.end_at, b.status, b.source,
+           b.price_minor, b.currency, b.created_by_user_id, b.created_at,
+           b.cancelled_at, b.cancelled_by, b.cancelled_by_user_id, b.cancel_reason
+    FROM bookings b
+    JOIN services sv ON sv.tenant_id = b.tenant_id AND sv.id = b.service_id
+    JOIN staff_members st ON st.tenant_id = b.tenant_id AND st.id = b.staff_id
+    JOIN customers c ON c.tenant_id = b.tenant_id AND c.id = b.customer_id
+"""
+
+
+def _view(row) -> BookingView:
+    return BookingView(**row._mapping)
+
+
+def get_booking(s: Session, booking_id: uuid.UUID, restrict_staff_id: uuid.UUID | None = None) -> BookingView:
+    row = s.execute(
+        text(BOOKING_SELECT + " WHERE b.id = :id AND (CAST(:staff AS uuid) IS NULL OR b.staff_id = :staff)"),
+        {"id": booking_id, "staff": restrict_staff_id},
+    ).first()
+    if row is None:
+        raise NotFound("booking not found")
+    return _view(row)
+
+
+def _current_tenant(s: Session) -> uuid.UUID:
+    return s.execute(text("SELECT app_current_tenant()")).scalar_one()
+
+
+# --- idempotency ------------------------------------------------------------------
+
+def _claim_key(s: Session, tenant_id, scope: str, key: str, fingerprint: str, now: datetime) -> uuid.UUID | None:
+    """Reserve the key for this request, or return the booking an earlier request made with it.
+
+    The INSERT blocks while another transaction holds an uncommitted row for
+    the same key, so two concurrent retries cannot both create a booking: the
+    second waits, then finds the first one's committed row. If the first rolled
+    back, the second's INSERT succeeds and it creates the booking itself.
+    """
+    if not _KEY_PATTERN.match(key):
+        raise InvalidIdempotencyKey
+    s.execute(
+        text("DELETE FROM idempotency_keys WHERE scope = :scope AND key = :key AND expires_at <= :now"),
+        {"scope": scope, "key": key, "now": now},
+    )
+    claimed = s.execute(
+        text(
+            "INSERT INTO idempotency_keys (tenant_id, scope, key, request_hash, expires_at) "
+            "VALUES (:t, :scope, :key, :hash, :exp) "
+            "ON CONFLICT (tenant_id, scope, key) DO NOTHING RETURNING id"
+        ),
+        {"t": tenant_id, "scope": scope, "key": key, "hash": fingerprint, "exp": now + IDEMPOTENCY_TTL},
+    ).scalar_one_or_none()
+    if claimed is not None:
+        return None
+    earlier = s.execute(
+        text("SELECT request_hash, booking_id FROM idempotency_keys WHERE scope = :scope AND key = :key"),
+        {"scope": scope, "key": key},
+    ).one()
+    if earlier.request_hash != fingerprint:
+        raise IdempotencyKeyReused
+    return earlier.booking_id
+
+
+# --- create -----------------------------------------------------------------------
+
+def _staff_in_order(s: Session, free: list[uuid.UUID], day_start: datetime, day_end: datetime) -> list[uuid.UUID]:
+    """Spread the load: the staff member with the fewest bookings that day first, then by id."""
+    rows = s.execute(
+        text(
+            "SELECT m.id FROM unnest(CAST(:ids AS uuid[])) AS m(id) "
+            "LEFT JOIN bookings b ON b.staff_id = m.id AND b.status <> 'cancelled' "
+            "AND b.start_at >= :lo AND b.start_at < :hi "
+            "GROUP BY m.id ORDER BY count(b.id), m.id"
+        ),
+        {"ids": free, "lo": day_start, "hi": day_end},
+    ).scalars()
+    return list(rows)
+
+
+def issue_manage_link(s: Session, tenant_id, booking: BookingView) -> str:
+    """A new single-use manage link; only its hash is stored. It expires when the booking starts."""
+    token = new_opaque_token()
+    s.execute(
+        text(
+            "INSERT INTO booking_links (tenant_id, booking_id, token_hash, expires_at) VALUES (:t, :b, :h, :exp)"
+        ),
+        {"t": tenant_id, "b": booking.id, "h": hash_token(token), "exp": booking.start_at},
+    )
+    return token
+
+
+def create_booking(
+    s: Session,
+    req: NewBooking,
+    *,
+    now: datetime,
+    created_by_user_id: uuid.UUID | None = None,
+    idempotency_key: str | None = None,
+    scope: str = SCOPE_DASHBOARD,
+    with_manage_link: bool = False,
+) -> Created:
+    """Book a slot. Raises a BookingError (and the caller's transaction rolls back) on any refusal.
+
+    Steps, all in the caller's transaction:
+    1. claim the Idempotency-Key, or return the earlier result for it;
+    2. check that the start is an open slot for the service (availability
+       rules, including lead time and horizon for customer sources);
+    3. find or create the customer by phone;
+    4. insert the booking, trying each free staff member in turn when none
+       was asked for; the exclusion constraint has the last word;
+    5. write the booking.created outbox event and the manage link.
+    """
+    if req.source not in SOURCES:
+        raise InvalidInput("unknown source")
+    if req.start_at.tzinfo is None:
+        raise InvalidInput("start_at needs a time zone offset")
+    if (req.customer_id is None) == (req.customer is None):
+        raise InvalidInput("give either customer_id or customer details")
+    tenant_id = _current_tenant(s)
+    start = req.start_at.astimezone(UTC)
+
+    if idempotency_key is not None:
+        earlier = _claim_key(s, tenant_id, scope, idempotency_key, req.fingerprint(), now)
+        if earlier is not None:
+            booking = get_booking(s, earlier)
+            token = issue_manage_link(s, tenant_id, booking) if with_manage_link else None
+            return Created(booking=booking, replayed=True, manage_token=token)
+
+    rules = load_rules(s)
+    service = load_service(s, req.service_id)
+    if req.staff_id is not None and req.staff_id not in candidate_staff(s, req.service_id, req.staff_id):
+        raise StaffUnavailable
+    local_day = start.astimezone(rules.tz).date()
+    slot = next(
+        (
+            sl
+            for sl in find_slots(
+                s,
+                service_id=req.service_id,
+                first_day=local_day,
+                last_day=local_day,
+                now=now,
+                customer_facing=req.source in CUSTOMER_SOURCES,
+                staff_id=req.staff_id,
+                rules=rules,
+            )
+            if sl.start_at == start
+        ),
+        None,
+    )
+    if slot is None:
+        raise SlotUnavailable
+
+    if req.customer_id is not None:
+        if s.execute(text("SELECT 1 FROM customers WHERE id = :id"), {"id": req.customer_id}).first() is None:
+            raise NotFound("customer not found")
+        customer_id, contact_name = req.customer_id, None
+    else:
+        customer_id, contact_name = find_or_create(s, tenant_id, req.customer), req.customer.name.strip()
+
+    day_start = datetime.combine(local_day, time.min, tzinfo=rules.tz).astimezone(UTC)
+    params = {
+        "t": tenant_id,
+        "sv": service.id,
+        "c": customer_id,
+        "start": start,
+        "end": start + service.duration,
+        "blocks": start + service.duration + service.buffer,
+        "source": req.source,
+        "price": service.price_minor,
+        "cur": service.currency,
+        "contact": contact_name,
+        "note": req.note,
+        "by": created_by_user_id,
+    }
+    booking_id = None
+    for staff_id in _staff_in_order(s, list(slot.staff_ids), day_start, day_start + timedelta(days=1)):
+        try:
+            with s.begin_nested():  # SAVEPOINT: a conflict undoes only this attempt
+                booking_id = s.execute(
+                    text(
+                        "INSERT INTO bookings (tenant_id, service_id, staff_id, customer_id, start_at, end_at, "
+                        "blocks_until, source, price_minor, currency, contact_name, customer_note, created_by_user_id) "
+                        "VALUES (:t, :sv, :st, :c, :start, :end, :blocks, :source, :price, :cur, :contact, :note, :by) "
+                        "RETURNING id"
+                    ),
+                    {**params, "st": staff_id},
+                ).scalar_one()
+            break
+        except IntegrityError as exc:
+            if not isinstance(exc.orig, pg_errors.ExclusionViolation):
+                raise
+    if booking_id is None:
+        raise SlotTaken
+
+    booking = get_booking(s, booking_id)
+    outbox.add_event(s, tenant_id, outbox.BOOKING_CREATED, booking.id, outbox.booking_payload(booking))
+    if idempotency_key is not None:
+        s.execute(
+            text("UPDATE idempotency_keys SET booking_id = :b WHERE scope = :scope AND key = :key"),
+            {"b": booking.id, "scope": scope, "key": idempotency_key},
+        )
+    token = issue_manage_link(s, tenant_id, booking) if with_manage_link else None
+    return Created(booking=booking, replayed=False, manage_token=token)
+
+
+# --- cancel and status ------------------------------------------------------------------
+
+def _lock(s: Session, booking_id: uuid.UUID, restrict_staff_id: uuid.UUID | None):
+    row = s.execute(
+        text(
+            "SELECT id, status, start_at FROM bookings "
+            "WHERE id = :id AND (CAST(:staff AS uuid) IS NULL OR staff_id = :staff) FOR UPDATE"
+        ),
+        {"id": booking_id, "staff": restrict_staff_id},
+    ).first()
+    if row is None:
+        raise NotFound("booking not found")
+    return row
+
+
+def cancel_booking(
+    s: Session,
+    booking_id: uuid.UUID,
+    *,
+    now: datetime,
+    by_customer: bool,
+    user_id: uuid.UUID | None = None,
+    reason: str | None = None,
+    restrict_staff_id: uuid.UUID | None = None,
+) -> BookingView:
+    """Cancel a confirmed booking. The cutoff binds customers only; users may cancel at any time.
+
+    FOR UPDATE makes concurrent cancels and status changes take turns, so the
+    status check below sees the latest state.
+    """
+    row = _lock(s, booking_id, restrict_staff_id)
+    if row.status != "confirmed":
+        raise InvalidTransition("only a confirmed booking can be cancelled")
+    if by_customer:
+        if row.start_at - now < load_rules(s).cancel_cutoff:
+            raise TooLate
+    s.execute(
+        text(
+            "UPDATE bookings SET status = 'cancelled', cancelled_at = :now, cancelled_by = :by, "
+            "cancelled_by_user_id = :uid, cancel_reason = :reason, updated_at = :now WHERE id = :id"
+        ),
+        {
+            "now": now,
+            "by": "customer" if by_customer else "user",
+            "uid": None if by_customer else user_id,
+            "reason": reason,
+            "id": booking_id,
+        },
+    )
+    booking = get_booking(s, booking_id)
+    outbox.add_event(s, _current_tenant(s), outbox.BOOKING_CANCELLED, booking.id, outbox.booking_payload(booking))
+    return booking
+
+
+def set_status(
+    s: Session, booking_id: uuid.UUID, status: str, *, now: datetime, restrict_staff_id: uuid.UUID | None = None
+) -> BookingView:
+    """Mark a confirmed booking completed or no_show, once it has started."""
+    if status not in ("completed", "no_show"):
+        raise InvalidInput("status must be completed or no_show")
+    row = _lock(s, booking_id, restrict_staff_id)
+    if row.status != "confirmed":
+        raise InvalidTransition("only a confirmed booking can change status")
+    if now < row.start_at:
+        raise InvalidTransition("the booking has not started yet")
+    s.execute(
+        text("UPDATE bookings SET status = :st, updated_at = :now WHERE id = :id"),
+        {"st": status, "now": now, "id": booking_id},
+    )
+    return get_booking(s, booking_id)
+
+
+# --- manage links -------------------------------------------------------------------------
+
+def booking_for_link(s: Session, token: str) -> BookingView:
+    """The booking a valid (unused, unexpired) manage link points at. Does not use the link up."""
+    booking_id = s.execute(
+        text("SELECT booking_id FROM booking_links WHERE token_hash = :h AND used_at IS NULL AND expires_at > now()"),
+        {"h": hash_token(token)},
+    ).scalar_one_or_none()
+    if booking_id is None:
+        raise InvalidLink
+    return get_booking(s, booking_id)
+
+
+def cancel_with_link(s: Session, token: str, *, now: datetime, reason: str | None = None) -> BookingView:
+    """Use a manage link to cancel. Single use, even under concurrency (see auth_consume_token).
+
+    The link is consumed first and the cancellation checked after, in the same
+    transaction: if the cutoff refuses, the rollback un-consumes the link, so
+    the customer can still open it (and see that they must call the business).
+    """
+    booking_id = s.execute(
+        text(
+            "UPDATE booking_links SET used_at = now() "
+            "WHERE token_hash = :h AND used_at IS NULL AND expires_at > now() RETURNING booking_id"
+        ),
+        {"h": hash_token(token)},
+    ).scalar_one_or_none()
+    if booking_id is None:
+        raise InvalidLink
+    return cancel_booking(s, booking_id, now=now, by_customer=True, reason=reason)

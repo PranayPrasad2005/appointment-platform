@@ -30,6 +30,8 @@ from zoneinfo import ZoneInfo
 from sqlalchemy import text
 from sqlalchemy.orm import Session
 
+from .errors import ServiceUnavailable
+
 # Dashboard bookings may start this far in the past (a walk-in being entered late).
 STAFF_PAST_GRACE = timedelta(minutes=15)
 
@@ -184,10 +186,6 @@ def open_slots(
 # --- loading from the database ---------------------------------------------------
 
 
-class ServiceUnavailable(Exception):
-    """The service does not exist in this tenant, or is not active."""
-
-
 @dataclass(frozen=True)
 class ServiceInfo:
     id: uuid.UUID
@@ -225,6 +223,7 @@ def load_rules(s: Session) -> TenantRules:
 
 
 def load_service(s: Session, service_id: uuid.UUID) -> ServiceInfo:
+    """An active service of the current tenant; ServiceUnavailable otherwise."""
     row = s.execute(
         text(
             "SELECT id, name, duration_minutes, buffer_minutes, price_minor, currency "

@@ -315,6 +315,7 @@ git push
 | `422 invalid_phone` | The number is not a valid phone number for the business's `country_code`; include `+<country code>` or fix the digits |
 | Web app: the browser console shows `blocked by CORS policy` | The API does not list the web app's origin. In development it allows `http://localhost:3000` only; open the app on exactly that address (not `127.0.0.1`), or set `CORS_ORIGINS` for the API and restart it |
 | Web app: `npm ci` warns `EBADENGINE`, or `npm test` fails at startup | Node is older than 24.15; install Node 24 LTS (step 9b) and open a new terminal |
+| Web app: `Cannot find name 'LayoutProps'` from `tsc` | Next.js generates its route types into `.next/types`; run `npm run typecheck`, which runs `next typegen` first, instead of plain `tsc` |
 | CI job `api-types` fails: `git diff --exit-code` | The API changed but the generated types did not; run `npm run api:types` in `frontend` and commit both files |
 | Web app: the console shows `Refused to execute inline script because it violates the following Content Security Policy` | A script without the page's nonce. Do not add inline `<script>` tags; use `next/script`, which gets the nonce automatically |
 | Web app: a verify or reset link says "This link does not work" | The link was used already, has expired, or is an old `?token=` link from before Phase 3b (they now use `#token=`). Ask for a new one |

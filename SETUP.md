@@ -42,7 +42,7 @@ python -m venv .venv
 .venv\Scripts\Activate.ps1
 pip install -r requirements-dev.txt
 ```
-`requirements-dev.txt` installs the app's packages (`requirements.txt`) plus the test and lint tools at the exact versions CI uses (pytest 9.2.0, Ruff 0.17.7). The Docker image installs only `requirements.txt`. Run this again whenever either file changes; Phase 3a added `tzdata` and `phonenumbers`.
+`requirements-dev.txt` installs the app's packages (`requirements.txt`) plus the test and lint tools at the exact versions CI uses (pytest 9.2.0, Ruff 0.17.7). The Docker image installs only `requirements.txt`. Run this again whenever either file changes; Phase 3a added `tzdata`, `phonenumbers` and `babel`.
 
 If activation is blocked, run `Set-ExecutionPolicy -Scope CurrentUser RemoteSigned` once and try again. Your prompt then starts with `(.venv)`. Activate it again in every new terminal.
 
@@ -138,9 +138,9 @@ Invoke-RestMethod -Method Patch -Uri "$api/booking-settings" -Headers $auth -Con
 ```
 Expected: the settings, with `timezone : Asia/Kolkata`, `min_lead_minutes : 60` and `cancel_cutoff_minutes : 1440`.
 
-Add a 30-minute service with a 10-minute buffer, and a staff member who performs it and works 09:00-17:00 every day:
+Add a 30-minute service with a 10-minute buffer, and a staff member who performs it and works 09:00-17:00 every day. The service has no `currency`: it takes the currency of the business's `country_code` (set to `IN` above, so `INR`). To price it in another currency, add for example `currency = "USD"`; only ISO 4217 codes in use today are accepted:
 ```
-$service = @{ name = "Haircut"; duration_minutes = 30; buffer_minutes = 10; price_minor = 50000; currency = "INR" } | ConvertTo-Json
+$service = @{ name = "Haircut"; duration_minutes = 30; buffer_minutes = 10; price_minor = 50000 } | ConvertTo-Json
 $svc = Invoke-RestMethod -Method Post -Uri "$api/services" -Headers $auth -ContentType "application/json" -Body $service
 $staff = Invoke-RestMethod -Method Post -Uri "$api/staff" -Headers $auth -ContentType "application/json" -Body (@{ name = "Asha" } | ConvertTo-Json)
 $does = @{ service_ids = @($svc.id) } | ConvertTo-Json
@@ -200,7 +200,7 @@ The tests create their own throwaway database (`platform_test`), so they need th
 $env:TEST_OWNER_URL="postgresql+psycopg://owner:owner_password@localhost:5432/platform_test"
 pytest -q
 ```
-Expected: `439 passed` (about 50 seconds). Lint: `ruff check .`, expected `All checks passed!`. Both tools come from `requirements-dev.txt` (step 4).
+Expected: `496 passed` (about 50 seconds). Lint: `ruff check .`, expected `All checks passed!`. Both tools come from `requirements-dev.txt` (step 4).
 
 ## 10. Run everything in Docker instead
 ```
@@ -251,7 +251,9 @@ git push
 | `role "app_user" does not exist` | The database volume was created before `roles.sql` existed; run the `roles.sql` commands in step 5, or `docker compose down -v` and start again (deletes local data) |
 | Migration 0009 fails: `column "phone" of relation "customers" contains null values` | Old test customers have no phone. Delete them (`docker compose exec -T postgres psql -U owner -d platform -c "DELETE FROM customers WHERE phone IS NULL"`), or give each one a phone in `+<country><number>` form, then run `alembic upgrade head` again |
 | `ZoneInfoNotFoundError: 'No time zone found with key Asia/Kolkata'` | Windows has no built-in timezone database and `tzdata` is not installed in this venv; run `pip install -r requirements-dev.txt` |
-| `ModuleNotFoundError: phonenumbers` | Same cause: run `pip install -r requirements-dev.txt` |
+| `ModuleNotFoundError: phonenumbers` or `babel` | Same cause: run `pip install -r requirements-dev.txt` |
+| `422` on `currency` when creating or editing a service: `not an ISO 4217 currency in use today` | The code is made up (`AEK`), retired (`DEM`, `HRK`), lower case, or a fund code. Use a current upper-case code such as `INR`, or leave `currency` out of a new service to use the business's |
+| `422 currency_required` when creating a service | No `currency` was sent and the business has no `country_code` to take one from. Send a currency, or PATCH `/booking-settings` with `{"country_code": "IN"}` |
 | `404 {"detail":"booking page not found"}` on `/public/...` | Wrong slug, or public booking is switched off: PATCH `/booking-settings` with `{"public_booking_enabled": true}` |
 | `400 idempotency_key_required` | Public bookings need an `Idempotency-Key` header (16-128 characters) |
 | `409 slot_unavailable` | That time is not an open slot: outside working hours, off the slot grid, already taken, or (for customers) sooner than the lead time (60 minutes) or past the horizon (60 days). Pick a `start_at` from `/availability` |

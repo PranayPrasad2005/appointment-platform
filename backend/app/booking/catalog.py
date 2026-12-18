@@ -13,7 +13,8 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from .errors import BookingError, CancelCutoffBeyondHorizon, EmptyBookingWindow, InvalidInput, NotFound
+from .currencies import currency_for_country
+from .errors import BookingError, CancelCutoffBeyondHorizon, CurrencyRequired, EmptyBookingWindow, InvalidInput, NotFound
 from .schemas import (
     BookingSettingsOut,
     ExceptionIn,
@@ -179,6 +180,11 @@ def get_service(s: Session, service_id: uuid.UUID) -> ServiceOut:
 def create_service(s: Session, tenant_id: uuid.UUID, body: ServiceIn) -> ServiceOut:
     values = body.model_dump()
     values["name"] = values["name"].strip()
+    if values["currency"] is None:
+        country = s.execute(text("SELECT country_code FROM tenants")).scalar_one()
+        values["currency"] = currency_for_country(country)
+        if values["currency"] is None:
+            raise CurrencyRequired
     service_id = s.execute(
         text(
             "INSERT INTO services (tenant_id, name, duration_minutes, buffer_minutes, price_minor, currency, active) "

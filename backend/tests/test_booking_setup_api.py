@@ -190,6 +190,56 @@ def test_services_create_update_and_validation(api, owner):
         assert post(api, owner, "/services", body).status_code == 422, bad
 
 
+# --- currency ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("code", ["AEK", "DEM", "HRK", "XDR", "inr", "RUPEE", ""])
+def test_currency_must_be_iso_4217_in_use_today(api, owner, code):
+    """Regression: "AEK" matched the old ^[A-Z]{3}$ pattern and was stored. Retired and fund codes are refused too."""
+    body = {"name": "Bad", "duration_minutes": 30, "price_minor": 0, "currency": code}
+    r = post(api, owner, "/services", body)
+    assert r.status_code == 422, r.text
+    svc = new_service(api, owner)
+    assert api.patch(f"/services/{svc['id']}", json={"currency": code}, headers=owner.headers).status_code == 422
+    assert api.get(f"/services/{svc['id']}", headers=owner.headers).json()["currency"] == "INR"
+
+
+@pytest.mark.parametrize("code", ["INR", "USD", "EUR", "JPY", "AED", "XOF"])
+def test_real_currencies_are_accepted(api, owner, code):
+    assert new_service(api, owner, currency=code)["currency"] == code
+
+
+def test_new_service_defaults_to_the_currency_of_the_business_country(api, owner):
+    body = {"name": "Haircut", "duration_minutes": 30, "price_minor": 50000}
+    # No country: nothing to take a currency from.
+    r = post(api, owner, "/services", body)
+    assert (r.status_code, r.json()["code"]) == (422, "currency_required")
+    api.patch("/booking-settings", json={"country_code": "IN"}, headers=owner.headers)
+    assert post(api, owner, "/services", body).json()["currency"] == "INR"
+    assert post(api, owner, "/services", {**body, "currency": None}).json()["currency"] == "INR"
+    # An explicit currency wins over the country.
+    assert post(api, owner, "/services", {**body, "currency": "USD"}).json()["currency"] == "USD"
+    api.patch("/booking-settings", json={"country_code": "AE"}, headers=owner.headers)
+    assert post(api, owner, "/services", body).json()["currency"] == "AED"
+
+
+def test_stored_invalid_currency_does_not_block_other_service_edits(api, owner, owner_engine):
+    """A service saved before this check (with AEK, as on a local database) stays readable and editable."""
+    svc = new_service(api, owner)
+    with owner_engine.begin() as c:
+        c.execute(text("UPDATE services SET currency = 'AEK' WHERE id = :id"), {"id": svc["id"]})
+    r = api.patch(f"/services/{svc['id']}", json={"price_minor": 1}, headers=owner.headers)
+    assert (r.status_code, r.json()["currency"]) == (200, "AEK")
+    r = api.patch(f"/services/{svc['id']}", json={"currency": "INR"}, headers=owner.headers)
+    assert (r.status_code, r.json()["currency"]) == (200, "INR")
+
+
+def test_docs_example_currency_is_inr(api):
+    schemas = api.get("/openapi.json").json()["components"]["schemas"]
+    for name in ["ServiceIn", "ServicePatch"]:
+        assert schemas[name]["properties"]["currency"]["examples"] == ["INR"], name
+    assert "currency" not in schemas["ServiceIn"].get("required", [])
+
+
 def test_assigning_services_to_staff_replaces_the_list(api, owner, member):
     staff = new_staff(api, owner)
     cut, colour = new_service(api, owner, "Cut"), new_service(api, owner, "Colour")

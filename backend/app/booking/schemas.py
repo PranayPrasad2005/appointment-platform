@@ -13,6 +13,8 @@ from zoneinfo import available_timezones
 import phonenumbers
 from pydantic import AwareDatetime, BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
 
+from .currencies import is_active_currency
+
 Name = Field(min_length=1, max_length=200)
 
 
@@ -132,14 +134,28 @@ class StaffServicesIn(BaseModel):
     service_ids: list[uuid.UUID] = Field(max_length=500)
 
 
+def _check_currency(v: str | None) -> str | None:
+    if v is not None and not is_active_currency(v):
+        raise ValueError("not an ISO 4217 currency in use today, e.g. INR")
+    return v
+
+
+CURRENCY_HELP = "ISO 4217 code in use today, upper case"
+
+
 class ServiceIn(BaseModel):
     model_config = ConfigDict(extra="forbid")
     name: str = Name
     duration_minutes: int = Field(ge=1, le=720)
     buffer_minutes: int = Field(default=0, ge=0, le=240)
     price_minor: int = Field(ge=0, le=10**12)
-    currency: str = Field(pattern=r"^[A-Z]{3}$")
+    currency: str | None = Field(
+        default=None, examples=["INR"],
+        description=f"{CURRENCY_HELP}. Leave out to use the currency of the business's country_code (IN: INR).",
+    )
     active: bool = True
+
+    _currency = field_validator("currency")(_check_currency)
 
 
 class ServicePatch(_Patch):
@@ -147,8 +163,10 @@ class ServicePatch(_Patch):
     duration_minutes: int | None = Field(default=None, ge=1, le=720)
     buffer_minutes: int | None = Field(default=None, ge=0, le=240)
     price_minor: int | None = Field(default=None, ge=0, le=10**12)
-    currency: str | None = Field(default=None, pattern=r"^[A-Z]{3}$")
+    currency: str | None = Field(default=None, examples=["INR"], description=CURRENCY_HELP)
     active: bool | None = None
+
+    _currency = field_validator("currency")(_check_currency)
 
 
 class ServiceOut(BaseModel):

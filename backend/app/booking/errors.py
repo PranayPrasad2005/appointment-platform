@@ -83,6 +83,12 @@ class CancelCutoffBeyondHorizon(InvalidInput):
     message = "cancel_cutoff_minutes cannot be longer than booking_horizon_days, or no booking could be cancelled online"
 
 
+class CurrencyRequired(InvalidInput):
+    """A new service without a currency, in a business with no country_code to take one from."""
+    code = "currency_required"
+    message = "send a currency, or set the business's country_code so new services use its currency"
+
+
 class DuplicatePhone(BookingError):
     """Dashboard only: a customer with this phone already exists in the tenant."""
     status, code, message = 409, "duplicate_phone", "a customer with this phone number already exists"

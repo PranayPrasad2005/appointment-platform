@@ -12,4 +12,6 @@ email-validator>=2.2
 tzdata>=2024.1
 # Parses local and international phone numbers into E.164.
 phonenumbers>=8.13
+# Unicode CLDR data: valid ISO 4217 currencies and each country's currency.
+babel>=2.16
 httpx2

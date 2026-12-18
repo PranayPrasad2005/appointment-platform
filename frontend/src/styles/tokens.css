@@ -1,0 +1,99 @@
+/*
+ * Hourloom design tokens: the only colours, type sizes and radii the app uses.
+ *
+ * The idea: an appointment ledger and woven cloth. Warm paper, ink, fine ruled
+ * lines, and one dyed thread of colour: indigo (neel), used for primary
+ * actions, focus and "now", never for decoration.
+ *
+ * Every text/background pair below meets WCAG AA (4.5:1 for text, 3:1 for
+ * control borders) in both themes; src/styles/tokens.test.ts checks it, so a
+ * change that breaks contrast fails the tests. Keep values as #rrggbb.
+ *
+ * Light is the default. Dark follows the system setting, and
+ * data-theme="light" / "dark" forces either one, on <html> or on any element
+ * (the styleguide shows both themes side by side that way).
+ */
+
+:root,
+[data-theme="light"] {
+  color-scheme: light;
+
+  /* Surfaces */
+  --hl-paper: #f7f4ee;          /* page background */
+  --hl-surface: #fffdf9;        /* inputs, dialogs, raised areas */
+  --hl-sunken: #efebe3;         /* table headers, skeletons, wells */
+
+  /* Ink */
+  --hl-ink: #1d211f;            /* body text */
+  --hl-ink-muted: #585d59;      /* secondary text, hints, placeholders */
+
+  /* Rules (lines) */
+  --hl-rule: #ded8cd;           /* separators: decorative only */
+  --hl-rule-strong: #8a857b;    /* control borders: 3:1 against surfaces */
+
+  /* The one accent: indigo */
+  --hl-accent: #3442a0;
+  --hl-accent-hover: #28348a;
+  --hl-on-accent: #ffffff;
+  --hl-accent-soft: #e7e9f6;    /* selected rows, highlights */
+
+  /* Status: only for states, never decoration */
+  --hl-success: #2e6a4e;
+  --hl-success-soft: #e3efe7;
+  --hl-warning: #835511;
+  --hl-warning-soft: #f6ecdb;
+  --hl-danger: #a3392c;
+  --hl-danger-soft: #f7e5e1;
+
+  --hl-overlay: rgb(29 33 31 / 0.32);
+  --hl-shadow: 0 1px 0 rgb(29 33 31 / 0.04), 0 12px 32px -12px rgb(29 33 31 / 0.24);
+}
+
+@media (prefers-color-scheme: dark) {
+  :root:not([data-theme="light"]) {
+    color-scheme: dark;
+    --hl-paper: #151716;
+    --hl-surface: #1d201f;
+    --hl-sunken: #111312;
+    --hl-ink: #ece8e1;
+    --hl-ink-muted: #a9aba6;
+    --hl-rule: #2f3331;
+    --hl-rule-strong: #6f736f;
+    --hl-accent: #97a3f2;
+    --hl-accent-hover: #b0b9f6;
+    --hl-on-accent: #121640;
+    --hl-accent-soft: #262c55;
+    --hl-success: #7fc6a0;
+    --hl-success-soft: #1c2e25;
+    --hl-warning: #e2b46c;
+    --hl-warning-soft: #33281a;
+    --hl-danger: #f2907f;
+    --hl-danger-soft: #3a211d;
+    --hl-overlay: rgb(0 0 0 / 0.56);
+    --hl-shadow: 0 1px 0 rgb(0 0 0 / 0.3), 0 12px 32px -12px rgb(0 0 0 / 0.7);
+  }
+}
+
+/* Forced dark: the same values as the media query above. */
+[data-theme="dark"] {
+  color-scheme: dark;
+  --hl-paper: #151716;
+  --hl-surface: #1d201f;
+  --hl-sunken: #111312;
+  --hl-ink: #ece8e1;
+  --hl-ink-muted: #a9aba6;
+  --hl-rule: #2f3331;
+  --hl-rule-strong: #6f736f;
+  --hl-accent: #97a3f2;
+  --hl-accent-hover: #b0b9f6;
+  --hl-on-accent: #121640;
+  --hl-accent-soft: #262c55;
+  --hl-success: #7fc6a0;
+  --hl-success-soft: #1c2e25;
+  --hl-warning: #e2b46c;
+  --hl-warning-soft: #33281a;
+  --hl-danger: #f2907f;
+  --hl-danger-soft: #3a211d;
+  --hl-overlay: rgb(0 0 0 / 0.56);
+  --hl-shadow: 0 1px 0 rgb(0 0 0 / 0.3), 0 12px 32px -12px rgb(0 0 0 / 0.7);
+}

@@ -2,11 +2,11 @@
 
 Multi-tenant appointment and customer-engagement platform: web dashboard, WhatsApp chat and voice agents, n8n workflows, email.
 Full design: `docs/design.md` (read the relevant section before starting a phase). Build order: the 8 phases in its roadmap.
-Current state: Phase 1 (foundation), Phase 2 (auth and email, migrations 0002-0006) and Phase 3a (booking engine backend, migrations 0007-0012) done. Next: Phase 3b (Next.js dashboard and public booking pages).
+Current state: Phase 1 (foundation), Phase 2 (auth and email, migrations 0002-0006) and Phase 3a (booking engine backend, migrations 0007-0012) done. Phase 3b (Next.js dashboard and public booking pages) in progress: step 1 (frontend foundation in `frontend/`, product name Hourloom) done; next, step 2 (dashboard screens).
 
 ## Stack
 - Backend: Python 3.12, FastAPI, SQLAlchemy 2, Alembic, PostgreSQL 16 with row-level security, Redis. Modular monolith in `backend/app`.
-- Frontend (from Phase 3): TypeScript, Next.js.
+- Frontend: `frontend/`, Next.js 16 (App Router, `src/proxy.ts` is the former middleware), TypeScript strict, Tailwind v4 on our own tokens, Radix primitives, TanStack Query, react-hook-form + zod, openapi-fetch. Node 24.15+. This Next.js differs from older versions: read `frontend/node_modules/next/dist/docs/` before using an API.
 - Local infra: `docker compose up -d postgres redis`.
 
 ## Commands
@@ -16,7 +16,8 @@ Current state: Phase 1 (foundation), Phase 2 (auth and email, migrations 0002-00
 - Run email worker: `cd backend && python -m app.email.worker` (one at a time: it holds a Redis lock; `EMAIL_PROVIDER=console` prints emails)
 - Tests: `cd backend && pytest -q` (needs `TEST_OWNER_URL=postgresql+psycopg://owner:owner_password@localhost:5432/platform_test` and Redis; tests use Redis DB 15, override with `TEST_REDIS_URL`). One test: `pytest -q tests/test_recovery.py -k concurrent`
 - Lint: `cd backend && ruff check .` (rules in `backend/ruff.toml`; the Ruff version is pinned in `requirements-dev.txt`)
-- CI: `.github/workflows/ci.yml` runs lint, pytest against pgvector/pg16 and redis:7 services (tests use Redis DB 15), and a Docker build of `backend/` on every push and PR.
+- Frontend (in `frontend`): `npm ci`, `npm run dev` (http://localhost:3000, API on :8000), `npm run lint`, `npm run typecheck`, `npm test` (Vitest), `npm run build`, `npm run api:types` (regenerates `openapi.json` and `src/lib/api/schema.d.ts` from the backend; commit both).
+- CI: `.github/workflows/ci.yml` runs lint, pytest against pgvector/pg16 and redis:7 services (tests use Redis DB 15), a Docker build of `backend/`, the frontend (lint, typecheck, test, build) and an `api-types` check that the generated types are current, on pushes to main and on PRs.
 
 ## Architecture (backend/app)
 - `db.py`: `scoped_session(tenant_id, user_id)` sets `app.tenant_id` / `app.user_id` for one transaction; `tenant_session`, `user_session`, `set_tenant`, `set_user` build on it.
@@ -42,6 +43,15 @@ Current state: Phase 1 (foundation), Phase 2 (auth and email, migrations 0002-00
 - Secrets only in environment variables; never commit `.env`.
 - Work one phase at a time; do not change working Phase 1 code without a reason stated first.
 - A task is done only when `pytest -q` passes.
+
+## Frontend rules
+- Colours, type sizes, radii and shadows come only from `src/styles/tokens.css` via Tailwind; Tailwind's defaults are removed. Spacing is the 8px grid (`--spacing: 8px`). Keep `tokens.test.ts` (WCAG AA) passing.
+- Build UI from `src/components/ui/*`, with hover, focus, loading, empty, error and disabled states; every control in a `FormField`.
+- The access token lives only in memory (`token-store.ts`): never localStorage, sessionStorage or a readable cookie. Call the API through `api` + `unwrap()` from `src/lib/api/client.ts`; never parse error text, switch on `ApiError.code`.
+- Query keys start with `tenantKey(me.tenant.id, ...)`; the session clears the cache on every login, business switch and logout.
+- Forms: react-hook-form with a zod schema, and `applyServerErrors(form, error)` for server errors.
+- Tokens from emails arrive in the URL fragment (`#token=`); read them with `useFragmentToken()` and send them only in POST bodies.
+- No inline `<script>`: the CSP nonce (`src/proxy.ts`) blocks it. After changing the API, run `npm run api:types`.
 
 ## For each phase, also deliver
 - `SETUP.md` updated: exact Windows PowerShell steps to run what was added, expected output, common errors.

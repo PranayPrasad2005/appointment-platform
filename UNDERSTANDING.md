@@ -250,3 +250,81 @@ The script adds a throwaway tenant to `platform_test`; the next test run recreat
 5. Why does the public booking response never include the customer's name, even the one just typed?
 
 Answers: 1) The `bookings_no_overlap` exclusion constraint: the second insert waits for the first, then fails, and the API answers `409 slot_taken` (or books the next free staff member if none was chosen). 2) Marking it first makes it single use under concurrency (only one UPDATE can match `used_at IS NULL`); a refusal raises an error, which rolls back the whole transaction including the mark. 3) `auth_lookup` can read password hashes; a role used by unauthenticated pages should be able to read only what those pages need. 4) Three real hours: 01:00-02:00 does not exist that night, and slots step in real elapsed time. 5) So the response looks identical whether or not the phone was already on file; echoing anything back would make it easy to compare.
+
+# How Phase 3b step 1 works (the Hourloom web app foundation)
+
+## The idea in one paragraph
+`frontend/` is a Next.js app (App Router, TypeScript strict) that every later screen builds on. It has its own design system (tokens, fonts, components with every state), a typed API client generated from the backend's OpenAPI schema, a session layer that keeps the access token only in memory, the sign-in screens, and strict security headers. The backend gained CORS for the web app's origin, and its email links now carry tokens in the URL fragment.
+
+## The design system: Hourloom
+- **Idea:** a loom weaves threads into cloth; Hourloom weaves hours into a day. The look comes from an appointment ledger: warm paper, ink, fine ruled lines, and one indigo thread.
+- **Type:** *Instrument Serif* for display (titles, dates), *Anek Latin* by the Indian foundry Ek Type for everything else. Its sister typeface *Anek Devanagari* covers Hindi and Marathi later. Both are self-hosted by `next/font`, so no request goes to a font CDN. Anek has tabular figures (`.tabular` class) for times and prices; Instrument Serif does not, so numbers that must line up use Anek.
+- **Colour:** tokens in `src/styles/tokens.css` (`--hl-*`, light and dark). There is one accent, indigo, used for primary actions, focus and "now". Status colours appear only for states. `src/styles/tokens.test.ts` checks every text/background pair for WCAG AA in both themes, so a colour change that hurts contrast fails the tests.
+- **Tailwind sees only these tokens.** `globals.css` resets Tailwind's colours, fonts, text sizes, radii and shadows (`--color-*: initial` and so on), so `bg-blue-500` simply does not exist. `--spacing: 8px` makes every spacing class a multiple of 8 (`p-1` = 8px, `gap-3` = 24px; `0.5` = the 4px hairline step).
+- **Why it will not look like a template:** paper tones and ruled lines instead of white cards with shadows, a serif display face, no gradients or icon-card grids, and typographic empty states (three ruled lines, a serif title, a plain next step). Custom illustration comes later.
+
+## Files and what each one does
+| File | What it does | Why |
+| --- | --- | --- |
+| `backend/app/config.py`, `main.py` | `CORS_ORIGINS` setting and `CORSMiddleware` | The web app runs on another origin; only listed origins may call with cookies |
+| `backend/app/email/jobs.py` | Verify and reset links use `#token=` | Fragments never reach any server, logs or Referer headers |
+| `backend/scripts/export_openapi.py` | Writes the OpenAPI schema to `frontend/openapi.json` | Input for the generated TypeScript types |
+| `frontend/scripts/api-types.mjs` | `npm run api:types`: export, then `openapi-typescript` | One command; CI runs it and fails on a diff |
+| `src/lib/api/schema.d.ts` | Generated types for every endpoint | A renamed field breaks the build, not production |
+| `src/lib/api/token-store.ts` | The access token (and its tenant) in a module variable | Never in localStorage, sessionStorage or readable cookies, where injected script could steal it |
+| `src/lib/api/refresh.ts` | Single-flight `POST /auth/refresh`; one retry on `409 refresh_in_progress` | Parallel refreshes would trip the backend's reuse detection |
+| `src/lib/api/client.ts` | `api` (openapi-fetch) with `authFetch`; `unwrap()` | Adds the token, refreshes once on 401, retries the request once |
+| `src/lib/api/errors.ts` | `ApiError` with `code`, `message`, `fieldErrors`, `retryAfterSeconds` | Screens switch on codes; 422s become field messages |
+| `src/lib/api/broadcast.ts` | A `BroadcastChannel` for logout and business switches | Other tabs drop their token and cache at once |
+| `src/lib/api/fragment.ts`, `src/lib/use-fragment-token.ts` | Read `#token=` once, remove it from the address | The token goes only into a POST body |
+| `src/lib/session/controller.ts` | Login, choose business, logout, restore; clears the query cache | Plain TypeScript, so the rules are unit-tested |
+| `src/lib/session/provider.tsx` | `AppProviders` (TanStack Query + session), `useSession()` | One QueryClient and controller per tab; none shared between server requests |
+| `src/lib/session/require-session.tsx` | Shows children only when signed in, else `/login` | The server cannot see an in-memory token; the API still checks every call |
+| `src/lib/forms/server-errors.ts`, `auth-schemas.ts` | `applyServerErrors()`; zod schemas mirroring the backend | One pattern for every form: zod messages and server 422s on the same fields |
+| `src/lib/query-keys.ts` | `tenantKey(tenantId, ...)` | Every cached query belongs to one business |
+| `src/components/ui/*` | Button, Input, Select, Dialog, Toast, DataTable, FormField, Notice, Spinner | Built once on Radix with hover, focus, loading, empty, error and disabled states |
+| `src/proxy.ts` | Content-Security-Policy with a fresh nonce per request | Injected script without the nonce does not run |
+| `next.config.ts` | Referrer-Policy, nosniff, X-Frame-Options, Permissions-Policy | Headers that are the same on every response |
+| `src/app/(auth)/*`, `src/app/dashboard/*`, `src/app/styleguide/*` | Sign-in screens, a signed-in placeholder, a dev-only component gallery | |
+| `.github/workflows/ci.yml` | Jobs `frontend` (lint, typecheck, test, build) and `api-types` | |
+
+## How the main flows work
+**Page load.** The HTML comes from the server with no user data (the server has no token). In the browser, `AppProviders` calls `controller.restore()` once: `POST /auth/refresh` with the HttpOnly cookie (`credentials: "include"`). If a session exists, the new access token goes into memory and `/auth/me` loads; otherwise the state is `signed-out` and protected pages go to `/login`.
+
+**An API call with an expired token.**
+1. `authFetch` sends `Authorization: Bearer <token>` and gets a 401.
+2. It calls `refreshSession()`. If five requests do this at once, they all wait for the same single `POST /auth/refresh`.
+3. With the new token, each request is sent once more, with its original body (a copy is kept, because a body can be read only once).
+4. If the refresh says there is no session, the token store is cleared and the page shows the signed-out state. 401s from login, select-tenant, reset and the public pages never trigger a refresh: there they mean wrong credentials or a bad link.
+
+**Two tabs refreshing at once.** Both send the same cookie. The backend rotates it for the first and answers the second with `409 refresh_in_progress`. The second tab waits 300 ms, by which time the first tab's response has stored the new cookie in the browser, then tries once more and succeeds. A second 409 is an error message, not a logout.
+
+**Login with several businesses.** `POST /auth/login` returns `select_tenant` and a selection token. The token stays in the controller's memory (state `choosing`) and `/choose-business` lists the businesses. Reloading loses it on purpose, so the user logs in again. `POST /auth/select-tenant` returns the session.
+
+**Never showing one business's data in another's session.** Every new session (login, choosing a business, or a refresh that comes back for a different business because another tab switched) clears the whole TanStack Query cache before `/auth/me` loads. Query keys also start with the tenant id (`tenantKey`).
+
+**Logout.** `POST /auth/logout` revokes the cookie; the tab clears its token and cache, then posts `{type: "logout"}` on the `hourloom-auth` BroadcastChannel. Every other tab clears its token and cache, and `RequireSession` sends it to `/login`. A business switch posts `session-changed`, and other tabs clear their cache and load the new session.
+
+**Forms.** `useForm({ resolver: zodResolver(schema) })` catches most mistakes before any request. On submit, a failure goes through `applyServerErrors(form, error)`: 422 field messages land on the same fields, and anything else becomes `errors.root.server`, shown above the button. Dashboard forms in step 2 follow the same pattern.
+
+**Email links.** `/verify-email#token=...` and `/reset-password#token=...`: the page reads the fragment once, removes it with `history.replaceState`, and posts the token. Those pages also send `Referrer-Policy: no-referrer`.
+
+## Security headers
+- **CSP with a nonce** (`src/proxy.ts`): `script-src 'self' 'nonce-<fresh>' 'strict-dynamic'`. Next.js reads the nonce from the request and puts it on its own scripts; any other script, such as one injected through XSS, is refused. A nonce must be new per request, so every page renders per request: the root layout calls `connection()`, and Cache Components (partial prerendering) is off, because a prebuilt static shell could not carry the nonce. That is fine for the dashboard and auth pages. The public booking pages may later want caching, and Next's hash-based CSP (SRI) is the option then.
+- `style-src 'unsafe-inline'`: Radix positions popovers with inline styles, and styles cannot run code. `connect-src` allows only the API's origin; `frame-ancestors 'none'` stops clickjacking; `upgrade-insecure-requests` is on only when the API is on https.
+- **CORS** on the API: exact origins from `CORS_ORIGINS`, `allow_credentials=True`, never `*`. Browsers ignore credentialed responses unless `Access-Control-Allow-Origin` names their exact origin, so other sites can neither read responses nor use the cookie through the API. The refresh cookie is also `SameSite=Strict` and only on path `/auth`. `localhost:3000` and `localhost:8000` count as the same site (ports do not matter for SameSite), and in production `app.` and `api.` subdomains of one domain do too.
+
+## Decisions to remember
+- **Node 24.15+** is required by Vitest 5 and jsdom 31 (`.nvmrc`, `engines`).
+- **The styleguide is not Storybook yet.** design.md asks for Storybook and visual regression tests; they come later. `/styleguide` covers manual checks in both themes until then.
+- **Booking page address:** the dashboard shows `/book/{slug}` on the web app; the page itself is built in a later step.
+- **Old email links stop working.** Links sent before this change use `?token=`; the pages read only `#token=`. That matters only for local test emails.
+
+## Check yourself
+1. Why can't the access token go in localStorage, and what brings it back after a reload?
+2. Five requests get a 401 at the same moment. How many refresh calls reach the API, and why does that matter?
+3. A user has business A open in one tab and switches to business B in another. What stops tab one from showing A's cached customers under B's token?
+4. Why does the CSP nonce force every page to render per request?
+5. Why is the reset token in the fragment and not the query string?
+
+Answers: 1) Any script running in the page (an XSS) can read localStorage and send the token elsewhere; memory dies with the tab. The HttpOnly refresh cookie, which script cannot read, gets a new token from `/auth/refresh`. 2) One: the refresher is single flight. Each refresh rotates the cookie, and parallel rotations of the same cookie would look like token theft to the backend. 3) The `session-changed` broadcast makes tab one clear its cache and load the new session. Even without it, its next refresh returns a session for B, and the controller clears the cache when the tenant changes. 4) The nonce must be unknown to attackers, so it is new for every response; a page built once in advance would carry the same nonce for everyone. 5) Browsers never send the fragment to a server, so it stays out of access logs, proxies, analytics and Referer headers.

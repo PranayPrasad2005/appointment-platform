@@ -1,4 +1,5 @@
 from fastapi import FastAPI, HTTPException, Request
+from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
@@ -9,10 +10,23 @@ from .booking.errors import BookingError
 from .booking.public_routes import router as public_booking_router
 from .booking.routes import router as booking_router
 from .booking.setup_routes import router as booking_setup_router
+from .config import settings
 from .db import engine
 from .ratelimit import RateLimited
 
 app = FastAPI(title="Appointment Platform API", version="0.1.0")
+# The web app runs on its own origin (localhost:3000 in development). Only the
+# origins in settings may call with credentials, which the refresh cookie needs;
+# any other site gets no CORS headers, so the browser hides the response from it.
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=settings.cors_origins,
+    allow_credentials=True,
+    allow_methods=["GET", "POST", "PUT", "PATCH", "DELETE"],
+    allow_headers=["Authorization", "Content-Type", "Idempotency-Key"],
+    expose_headers=["Retry-After"],  # the client shows "try again in N seconds" on 429 and 503
+    max_age=600,
+)
 app.include_router(auth_router)
 app.include_router(booking_setup_router)
 app.include_router(customer_router)

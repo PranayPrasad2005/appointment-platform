@@ -211,7 +211,7 @@ def test_worker_sends_a_verification_email_end_to_end():
     (message,) = provider.sent
     assert message.to == "owner@example.com"
     assert message.subject == "Confirm your email address"
-    assert "/verify-email?token=raw-token" in message.text
+    assert "/verify-email#token=raw-token" in message.text
     assert redis_client().llen(EMAIL_QUEUE) == 0
     assert redis_client().llen(PROCESSING) == 0
 
@@ -518,7 +518,7 @@ def test_reset_request_becomes_a_reset_email_end_to_end(make_user):
     (message,) = provider.sent
     assert message.to == email
     assert message.subject == "Reset your password"
-    assert "/reset-password?token=" in message.text
+    assert "/reset-password#token=" in message.text
 
 
 def test_reset_request_for_unknown_address_sends_nothing():

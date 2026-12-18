@@ -1,6 +1,6 @@
-# Setup on your own machine (Phases 1, 2 and 3a)
+# Setup on your own machine (Phases 1, 2, 3a and 3b step 1)
 
-Goal: run PostgreSQL and Redis in Docker, run the API and the email worker on your computer, try signup, login and password reset, set up a business and take a booking through the public booking API, and run the tests.
+Goal: run PostgreSQL and Redis in Docker, run the API and the email worker on your computer, try signup, login and password reset, set up a business and take a booking through the public booking API, run the Hourloom web app, and run the tests.
 
 All commands are for Windows PowerShell, run from the project folder unless a step says `cd backend`.
 
@@ -10,6 +10,7 @@ All commands are for Windows PowerShell, run from the project folder unless a st
 | Docker Desktop (Windows: use the WSL 2 backend) | Runs PostgreSQL and Redis without installing them | `docker --version` |
 | Python 3.12 or newer (tick "Add to PATH" on Windows) | Runs the API and the worker | `python --version` |
 | Git and VS Code | Version control and editor | `git --version` |
+| Node.js 24 LTS, 24.15 or newer (from Phase 3b) | Runs the web app and its tests | `node --version` |
 
 Open Docker Desktop and wait until it says it is running.
 
@@ -200,7 +201,52 @@ The tests create their own throwaway database (`platform_test`), so they need th
 $env:TEST_OWNER_URL="postgresql+psycopg://owner:owner_password@localhost:5432/platform_test"
 pytest -q
 ```
-Expected: `496 passed` (about 50 seconds). Lint: `ruff check .`, expected `All checks passed!`. Both tools come from `requirements-dev.txt` (step 4).
+Expected: `513 passed` (about 50 seconds). Lint: `ruff check .`, expected `All checks passed!`. Both tools come from `requirements-dev.txt` (step 4).
+
+## 9b. Run the web app (Phase 3b)
+The Hourloom web app lives in `frontend/` (Next.js, TypeScript). It talks to the API from step 6, which must be running, and it shows the emails from step 7's worker as links you can open.
+
+**Node.js 24.** The web app's tools need Node 24.15 or newer; Node 20 reached end of life in April 2026. Install the current LTS once, then open a new PowerShell window:
+```
+winget install OpenJS.NodeJS.LTS
+node --version
+```
+Expected: `v24.` followed by a minor version of 15 or more.
+
+**Install and start** (terminal 3), in `frontend`:
+```
+cd frontend
+npm ci
+Copy-Item .env.example .env.local
+npm run dev
+```
+`npm ci` installs the exact versions in `package-lock.json`. `.env.local` holds `NEXT_PUBLIC_API_URL=http://localhost:8000`; nothing secret goes in it, because every `NEXT_PUBLIC_` value is visible in the browser. Expected: `Ready` and `Local: http://localhost:3000`.
+
+**Try it:**
+1. Open http://localhost:3000. You land on **Log in**; choose **Create an account**.
+2. Sign up. The page says "Check your email". In the worker's terminal, find the `verify-email#token=...` link and open it in the browser. Expected: "Email confirmed". (If you have no worker running, nothing is printed.)
+3. Log in. Expected: the dashboard with your business name and the address of your booking page, built from your business's slug.
+4. Reload the page: you stay logged in. The access token lives only in memory, so the page gets a new one from the refresh cookie.
+5. Open the dashboard in a second tab, then choose **Log out** in the first. The second tab goes to **Log in** by itself.
+6. **Forgot your password?** sends a `reset-password#token=...` link to the worker's output; open it and choose a new password.
+7. http://localhost:3000/styleguide shows every component in every state, in light and dark. It exists only in `npm run dev`.
+
+**Checks** (the same as CI), in `frontend`:
+```
+npm run lint
+npm run typecheck
+npm test
+npm run build
+```
+Expected: no lint output, no type errors, `Tests  113 passed`, and a build that lists every route as `ƒ (Dynamic)`.
+
+**After changing the API**, regenerate the TypeScript types from the backend (it uses `backend\.venv` if it exists, or `$env:PYTHON`):
+```
+npm run api:types
+```
+It rewrites `frontend/openapi.json` and `frontend/src/lib/api/schema.d.ts`. Commit both; CI fails if they are out of date.
+
+**See the security headers:** in Chrome DevTools, open Network, click the `login` document, and look at its Response Headers. You should see `content-security-policy` with a `'nonce-...'` that changes on every reload, `x-frame-options: DENY`, and on `/reset-password` `referrer-policy: no-referrer`. The Console must show no CSP errors.
 
 ## 10. Run everything in Docker instead
 ```
@@ -220,7 +266,10 @@ EMAIL_PROVIDER=resend
 RESEND_API_KEY=re_...
 EMAIL_FROM=Your Business <no-reply@mail.yourdomain.com>
 APP_BASE_URL=https://app.yourdomain.com
+CORS_ORIGINS=["https://app.yourdomain.com"]
 ```
+`CORS_ORIGINS` lists the web app's exact origin (scheme, host and port; no path, no trailing slash). Without it, browsers block the web app's calls to the API. `*` is refused at startup.
+
 Verify the sending domain in Resend first (SPF and DKIM records); until then Resend refuses with a 403, and the worker dead-letters the email. The app refuses to start outside development with the default `JWT_SECRET`, with `EMAIL_PROVIDER=console`, or with `resend` and no key.
 
 ## Running behind the reverse proxy (production)
@@ -264,6 +313,12 @@ git push
 | `409 too_late` when cancelling with a manage link | Inside the cancellation cutoff (24 hours by default). The link still works; the business can cancel from the dashboard at any time |
 | `503 try_again` when booking | The database aborted the booking transaction three times in a row (deadlocks between simultaneous bookings). Nothing was booked; wait the `Retry-After` seconds (1), then send the same request again with the same `Idempotency-Key` |
 | `422 invalid_phone` | The number is not a valid phone number for the business's `country_code`; include `+<country code>` or fix the digits |
+| Web app: the browser console shows `blocked by CORS policy` | The API does not list the web app's origin. In development it allows `http://localhost:3000` only; open the app on exactly that address (not `127.0.0.1`), or set `CORS_ORIGINS` for the API and restart it |
+| Web app: `npm ci` warns `EBADENGINE`, or `npm test` fails at startup | Node is older than 24.15; install Node 24 LTS (step 9b) and open a new terminal |
+| Web app: `Cannot find name 'LayoutProps'` from `tsc` | Next.js generates its route types into `.next/types`; run `npm run typecheck`, which runs `next typegen` first, instead of plain `tsc` |
+| CI job `api-types` fails: `git diff --exit-code` | The API changed but the generated types did not; run `npm run api:types` in `frontend` and commit both files |
+| Web app: the console shows `Refused to execute inline script because it violates the following Content Security Policy` | A script without the page's nonce. Do not add inline `<script>` tags; use `next/script`, which gets the nonce automatically |
+| Web app: a verify or reset link says "This link does not work" | The link was used already, has expired, or is an old `?token=` link from before Phase 3b (they now use `#token=`). Ask for a new one |
 | `ModuleNotFoundError: app` | Run commands from the `backend` folder |
 | `ModuleNotFoundError` for fastapi, redis, jwt... | The venv is not active in this terminal; run `.venv\Scripts\Activate.ps1` |
 | Tests: `password authentication failed` | `TEST_OWNER_URL` is not set in this terminal |

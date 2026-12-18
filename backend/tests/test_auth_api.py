@@ -91,7 +91,7 @@ def test_signup_new_email_creates_account_and_queues_verification(client, owner_
     assert job["payload"]["to"] == email
     assert job["payload"]["context"]["business_name"] == "Acme Hair"
     url = job["payload"]["context"]["verify_url"]
-    assert url.startswith("http://localhost:3000/verify-email?token=")
+    assert url.startswith("http://localhost:3000/verify-email#token=")
     token = url.split("token=", 1)[1]
 
     uid = user_id_of(email, owner_engine)

@@ -77,7 +77,9 @@ def reset_token(client, email, email_jobs):
     assert forgot(client, email).status_code == 202
     assert run_reset_requests() == ["queued_reset"]
     (job,) = [j for j in email_jobs() if j["payload"].get("template") == "reset_password"][-1:]
-    return job["payload"]["context"]["reset_url"].split("token=", 1)[1]
+    url = job["payload"]["context"]["reset_url"]
+    assert "/reset-password#token=" in url  # in the fragment, never the query string
+    return url.split("#token=", 1)[1]
 
 
 def reset_tokens_of(owner_engine, email):

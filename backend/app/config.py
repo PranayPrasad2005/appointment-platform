@@ -1,3 +1,5 @@
+from urllib.parse import urlsplit
+
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
@@ -13,6 +15,11 @@ class Settings(BaseSettings):
     environment: str = "development"
     # The web app; links in emails point here.
     app_base_url: str = "http://localhost:3000"
+    # Browser origins allowed to call the API with credentials (the refresh cookie).
+    # CORS_ORIGINS='["https://app.example.com"]' (a JSON list). Never "*": with
+    # credentials that would let any site act as the logged-in user. None means
+    # the default: the local web app in development, nothing elsewhere.
+    cors_origins: list[str] | None = None
 
     # Signs access tokens (HS256). At least 32 bytes; a fixed default only in development.
     jwt_secret: str = DEV_JWT_SECRET
@@ -38,7 +45,24 @@ class Settings(BaseSettings):
             raise ValueError("EMAIL_PROVIDER=console only in development: emails would never be sent")
         if self.email_provider == "resend" and not self.resend_api_key:
             raise ValueError("RESEND_API_KEY must be set when EMAIL_PROVIDER=resend")
+        if self.cors_origins is None:
+            self.cors_origins = ["http://localhost:3000"] if self.environment == "development" else []
+        for origin in self.cors_origins:
+            _check_origin(origin, self.environment)
         return self
+
+
+def _check_origin(origin: str, environment: str) -> None:
+    """An origin is exactly scheme://host[:port]: what browsers send in the Origin header."""
+    if origin == "*" or "*" in origin:
+        raise ValueError("CORS_ORIGINS cannot contain '*': list each web app origin")
+    parts = urlsplit(origin)
+    if parts.scheme not in ("http", "https") or not parts.hostname:
+        raise ValueError(f"CORS origin {origin!r} must look like https://app.example.com")
+    if origin != f"{parts.scheme}://{parts.netloc}" or parts.username or parts.password:
+        raise ValueError(f"CORS origin {origin!r} must have no path, query or trailing slash")
+    if parts.scheme == "http" and environment != "development":
+        raise ValueError(f"CORS origin {origin!r} must use https outside development")
 
 
 settings = Settings()

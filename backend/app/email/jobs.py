@@ -23,7 +23,9 @@ def queue_verify_email(user_id: uuid.UUID, to: str, token: str, business_name: s
             "to": to,
             "context": {
                 "business_name": business_name,
-                "verify_url": f"{settings.app_base_url}/verify-email?token={token}",
+                # In the fragment: browsers never send it to a server, so it stays out of
+                # access logs and Referer headers. The page posts it in the body.
+                "verify_url": f"{settings.app_base_url}/verify-email#token={token}",
             },
         },
     )
@@ -55,7 +57,7 @@ def queue_reset_email(user_id: uuid.UUID, to: str, token: str) -> str:
             "template": RESET_PASSWORD,
             "user_id": str(user_id),
             "to": to,
-            "context": {"reset_url": f"{settings.app_base_url}/reset-password?token={token}"},
+            "context": {"reset_url": f"{settings.app_base_url}/reset-password#token={token}"},  # fragment, as above
         },
     )
 

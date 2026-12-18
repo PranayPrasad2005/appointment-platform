@@ -2,6 +2,7 @@
 import uuid
 
 import pytest
+from sqlalchemy import text
 
 
 @pytest.fixture()
@@ -68,12 +69,92 @@ def test_settings_defaults_and_update(api, owner):
         {"slot_interval_minutes": 7},
         {"min_lead_minutes": -1},
         {"booking_horizon_days": 0},
+        {"cancel_cutoff_minutes": 10081},  # above the 7-day maximum
+        {"cancel_cutoff_minutes": 43200},  # the old maximum, once shown in /docs
         {"min_lead_minutes": None},
         {"plan": "enterprise"},  # not a booking setting
     ],
 )
 def test_invalid_settings_are_refused(api, owner, body):
     assert api.patch("/booking-settings", json=body, headers=owner.headers).status_code == 422
+
+
+def test_lead_time_must_be_shorter_than_the_horizon(api, owner):
+    """Regression: tenant tanishq-92b69e stored lead 43200 min (30 days) with a 1-day horizon.
+
+    The earliest allowed start (now + 30 days) was after the latest (now + 1 day), so
+    public availability was [] on every date with no error anywhere.
+    """
+    r = api.patch("/booking-settings", json={"min_lead_minutes": 43200, "booking_horizon_days": 1},
+                  headers=owner.headers)
+    assert (r.status_code, r.json()["code"]) == (422, "empty_booking_window")
+    # Nothing was stored: the defaults are untouched.
+    got = api.get("/booking-settings", headers=owner.headers).json()
+    assert (got["min_lead_minutes"], got["booking_horizon_days"]) == (60, 60)
+
+    # One field at a time is compared with the stored other one, both ways.
+    assert api.patch("/booking-settings", json={"booking_horizon_days": 1}, headers=owner.headers).status_code == 200
+    r = api.patch("/booking-settings", json={"min_lead_minutes": 43200}, headers=owner.headers)
+    assert (r.status_code, r.json()["code"]) == (422, "empty_booking_window")
+    r = api.patch("/booking-settings", json={"min_lead_minutes": 1440}, headers=owner.headers)  # equal: still empty
+    assert (r.status_code, r.json()["code"]) == (422, "empty_booking_window")
+    assert api.patch("/booking-settings", json={"min_lead_minutes": 1439}, headers=owner.headers).status_code == 200
+    r = api.patch("/booking-settings", json={"booking_horizon_days": 30, "min_lead_minutes": 43200},
+                  headers=owner.headers)
+    assert (r.status_code, r.json()["code"]) == (422, "empty_booking_window")
+
+
+def test_docs_example_is_the_defaults_and_changes_nothing(api, owner):
+    """Regression: /docs showed made-up range values (cancel_cutoff_minutes 43200) that "Try it out" would apply."""
+    defaults = api.get("/booking-settings", headers=owner.headers).json()
+    schema = api.get("/openapi.json").json()["components"]["schemas"]["BookingSettingsPatch"]
+    (example,) = schema["examples"]
+    assert example == {"min_lead_minutes": 60, "booking_horizon_days": 60,
+                       "cancel_cutoff_minutes": 1440, "slot_interval_minutes": 15}
+    for field, value in example.items():
+        assert value == defaults[field], field
+        assert schema["properties"][field]["examples"] == [value], field
+    r = api.patch("/booking-settings", json=example, headers=owner.headers)
+    assert (r.status_code, r.json()) == (200, defaults)
+
+
+def test_cancel_cutoff_is_at_most_seven_days_and_the_horizon(api, owner):
+    def patch(body):
+        return api.patch("/booking-settings", json=body, headers=owner.headers)
+
+    assert patch({"cancel_cutoff_minutes": 10080}).status_code == 200  # 7 days, the maximum
+    # Equal to the horizon is allowed; the horizon cannot drop below the stored cutoff.
+    assert patch({"booking_horizon_days": 7}).status_code == 200
+    r = patch({"booking_horizon_days": 6})
+    assert (r.status_code, r.json()["code"]) == (422, "cancel_cutoff_beyond_horizon")
+    # Nor can the cutoff go past the stored horizon, or both at once.
+    assert patch({"cancel_cutoff_minutes": 60, "booking_horizon_days": 1}).status_code == 200
+    r = patch({"cancel_cutoff_minutes": 1441})
+    assert (r.status_code, r.json()["code"]) == (422, "cancel_cutoff_beyond_horizon")
+    r = patch({"cancel_cutoff_minutes": 2880, "booking_horizon_days": 1})
+    assert (r.status_code, r.json()["code"]) == (422, "cancel_cutoff_beyond_horizon")
+    got = api.get("/booking-settings", headers=owner.headers).json()
+    assert (got["cancel_cutoff_minutes"], got["booking_horizon_days"]) == (60, 1)  # refused PATCHes stored nothing
+
+
+def test_stored_empty_window_does_not_block_other_settings(api, owner, owner_engine):
+    """A tenant already holding the bad pair (as tanishq-92b69e does) can still edit, and fix, its settings."""
+    with owner_engine.begin() as c:
+        c.execute(text("UPDATE tenants SET min_lead_minutes = 43200, booking_horizon_days = 1 WHERE id = :t"),
+                  {"t": owner.tenant_id})
+    assert api.patch("/booking-settings", json={"timezone": "Asia/Kolkata"}, headers=owner.headers).status_code == 200
+    r = api.patch("/booking-settings", json={"min_lead_minutes": 60}, headers=owner.headers)
+    assert (r.status_code, r.json()["min_lead_minutes"]) == (200, 60)
+
+
+def test_stored_cutoff_beyond_horizon_does_not_block_other_settings(api, owner, owner_engine):
+    """The same for the cutoff rule: only a PATCH touching cutoff or horizon is checked against it."""
+    with owner_engine.begin() as c:
+        c.execute(text("UPDATE tenants SET cancel_cutoff_minutes = 10080, booking_horizon_days = 1 WHERE id = :t"),
+                  {"t": owner.tenant_id})
+    assert api.patch("/booking-settings", json={"min_lead_minutes": 30}, headers=owner.headers).status_code == 200
+    r = api.patch("/booking-settings", json={"cancel_cutoff_minutes": 1440}, headers=owner.headers)
+    assert (r.status_code, r.json()["cancel_cutoff_minutes"]) == (200, 1440)
 
 
 # --- staff and services ------------------------------------------------------------------
@@ -107,6 +188,56 @@ def test_services_create_update_and_validation(api, owner):
     for bad in [{"currency": "inr"}, {"duration_minutes": 0}, {"price_minor": -1}, {"buffer_minutes": 241}]:
         body = {"name": "Bad", "duration_minutes": 30, "price_minor": 0, "currency": "INR", **bad}
         assert post(api, owner, "/services", body).status_code == 422, bad
+
+
+# --- currency ---------------------------------------------------------------------------
+
+@pytest.mark.parametrize("code", ["AEK", "DEM", "HRK", "XDR", "inr", "RUPEE", ""])
+def test_currency_must_be_iso_4217_in_use_today(api, owner, code):
+    """Regression: "AEK" matched the old ^[A-Z]{3}$ pattern and was stored. Retired and fund codes are refused too."""
+    body = {"name": "Bad", "duration_minutes": 30, "price_minor": 0, "currency": code}
+    r = post(api, owner, "/services", body)
+    assert r.status_code == 422, r.text
+    svc = new_service(api, owner)
+    assert api.patch(f"/services/{svc['id']}", json={"currency": code}, headers=owner.headers).status_code == 422
+    assert api.get(f"/services/{svc['id']}", headers=owner.headers).json()["currency"] == "INR"
+
+
+@pytest.mark.parametrize("code", ["INR", "USD", "EUR", "JPY", "AED", "XOF"])
+def test_real_currencies_are_accepted(api, owner, code):
+    assert new_service(api, owner, currency=code)["currency"] == code
+
+
+def test_new_service_defaults_to_the_currency_of_the_business_country(api, owner):
+    body = {"name": "Haircut", "duration_minutes": 30, "price_minor": 50000}
+    # No country: nothing to take a currency from.
+    r = post(api, owner, "/services", body)
+    assert (r.status_code, r.json()["code"]) == (422, "currency_required")
+    api.patch("/booking-settings", json={"country_code": "IN"}, headers=owner.headers)
+    assert post(api, owner, "/services", body).json()["currency"] == "INR"
+    assert post(api, owner, "/services", {**body, "currency": None}).json()["currency"] == "INR"
+    # An explicit currency wins over the country.
+    assert post(api, owner, "/services", {**body, "currency": "USD"}).json()["currency"] == "USD"
+    api.patch("/booking-settings", json={"country_code": "AE"}, headers=owner.headers)
+    assert post(api, owner, "/services", body).json()["currency"] == "AED"
+
+
+def test_stored_invalid_currency_does_not_block_other_service_edits(api, owner, owner_engine):
+    """A service saved before this check (with AEK, as on a local database) stays readable and editable."""
+    svc = new_service(api, owner)
+    with owner_engine.begin() as c:
+        c.execute(text("UPDATE services SET currency = 'AEK' WHERE id = :id"), {"id": svc["id"]})
+    r = api.patch(f"/services/{svc['id']}", json={"price_minor": 1}, headers=owner.headers)
+    assert (r.status_code, r.json()["currency"]) == (200, "AEK")
+    r = api.patch(f"/services/{svc['id']}", json={"currency": "INR"}, headers=owner.headers)
+    assert (r.status_code, r.json()["currency"]) == (200, "INR")
+
+
+def test_docs_example_currency_is_inr(api):
+    schemas = api.get("/openapi.json").json()["components"]["schemas"]
+    for name in ["ServiceIn", "ServicePatch"]:
+        assert schemas[name]["properties"]["currency"]["examples"] == ["INR"], name
+    assert "currency" not in schemas["ServiceIn"].get("required", [])
 
 
 def test_assigning_services_to_staff_replaces_the_list(api, owner, member):

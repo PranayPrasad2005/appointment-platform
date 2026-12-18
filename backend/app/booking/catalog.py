@@ -13,7 +13,8 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
-from .errors import BookingError, InvalidInput, NotFound
+from .currencies import currency_for_country
+from .errors import BookingError, CancelCutoffBeyondHorizon, CurrencyRequired, EmptyBookingWindow, InvalidInput, NotFound
 from .schemas import (
     BookingSettingsOut,
     ExceptionIn,
@@ -54,7 +55,18 @@ def get_settings(s: Session) -> BookingSettingsOut:
 
 def update_settings(s: Session, changes: dict) -> BookingSettingsOut:
     _update(s, "tenants", SETTINGS_COLUMNS, changes, "id = app_current_tenant()", {})
-    return get_settings(s)
+    settings = get_settings(s)
+    # Combinations are checked on the row after the UPDATE, so a PATCH that sends one
+    # field is compared with the stored others; raising rolls the UPDATE back. Each
+    # rule runs only when the PATCH touches one of its fields: a tenant whose stored
+    # values already break a rule can still change other settings, and fix that rule.
+    horizon_minutes = settings.booking_horizon_days * 24 * 60
+    touched = changes.keys()
+    if {"min_lead_minutes", "booking_horizon_days"} & touched and settings.min_lead_minutes >= horizon_minutes:
+        raise EmptyBookingWindow  # earliest start (now + lead) would be at or after the latest (now + horizon)
+    if {"cancel_cutoff_minutes", "booking_horizon_days"} & touched and settings.cancel_cutoff_minutes > horizon_minutes:
+        raise CancelCutoffBeyondHorizon  # a booking made at the horizon would already be inside the cutoff
+    return settings
 
 
 # --- staff -------------------------------------------------------------------------------
@@ -168,6 +180,11 @@ def get_service(s: Session, service_id: uuid.UUID) -> ServiceOut:
 def create_service(s: Session, tenant_id: uuid.UUID, body: ServiceIn) -> ServiceOut:
     values = body.model_dump()
     values["name"] = values["name"].strip()
+    if values["currency"] is None:
+        country = s.execute(text("SELECT country_code FROM tenants")).scalar_one()
+        values["currency"] = currency_for_country(country)
+        if values["currency"] is None:
+            raise CurrencyRequired
     service_id = s.execute(
         text(
             "INSERT INTO services (tenant_id, name, duration_minutes, buffer_minutes, price_minor, currency, active) "

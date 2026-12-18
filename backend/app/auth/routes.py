@@ -27,6 +27,7 @@ from .schemas import (
     ForgotPasswordIn,
     LoginIn,
     MeOut,
+    MeTenantOut,
     ResetPasswordIn,
     SelectTenantIn,
     SessionOut,
@@ -151,7 +152,7 @@ def me(user: CurrentUser = Depends(current_user)) -> MeOut:
     with tenant_session(user.tenant_id, user_id=user.user_id) as s:
         row = s.execute(
             text(
-                "SELECT u.email, u.email_verified_at IS NOT NULL AS verified, t.name "
+                "SELECT u.email, u.email_verified_at IS NOT NULL AS verified, t.name, t.slug "
                 "FROM users u CROSS JOIN tenants t WHERE u.id = :u"
             ),
             {"u": user.user_id},
@@ -160,7 +161,7 @@ def me(user: CurrentUser = Depends(current_user)) -> MeOut:
         user_id=user.user_id,
         email=row.email,
         email_verified=row.verified,
-        tenant=TenantOut(id=user.tenant_id, name=row.name, role=user.role),
+        tenant=MeTenantOut(id=user.tenant_id, name=row.name, role=user.role, slug=row.slug),
     )
 
 

@@ -72,8 +72,18 @@ class TenantChoiceOut(BaseModel):
     tenants: list[TenantOut]
 
 
+class MeTenantOut(TenantOut):
+    """The current tenant, with its slug: the dashboard builds the public booking link from it.
+
+    Only /auth/me returns it. Login and the tenant list keep TenantOut, because
+    auth_user_tenants (auth_lookup) may read just the id and name of tenants.
+    """
+
+    slug: str
+
+
 class MeOut(BaseModel):
     user_id: uuid.UUID
     email: str
     email_verified: bool
-    tenant: TenantOut
+    tenant: MeTenantOut

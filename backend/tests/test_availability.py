@@ -356,3 +356,32 @@ def test_find_slots_applies_lead_time_from_settings(app_engine, salon):
     now = utc(2027, 1, 11, 4, 0)  # 09:30 IST; default lead time is 60 minutes
     result = db_slots(app_engine, salon, now=now)
     assert result[0].start_local == "2027-01-11T10:30:00+05:30"
+
+
+def test_tanishq_saturday_slots_are_dropped_only_by_the_empty_window():
+    """Regression trace for tenant tanishq-92b69e (2026-12-18 bug report).
+
+    Asia/Kolkata, weekday 6 (Saturday) 09:00-18:00, a 45 + 15 minute service on a
+    5 minute grid: hours, weekday mapping and timezone give 100 Saturday slots.
+    The stored lead of 43200 minutes with a 1-day horizon removed all of them;
+    the settings PATCH now refuses that pair (test_booking_setup_api.py).
+    """
+    staff = uuid.UUID("48970ccf-1256-44e6-a302-7d473e9e76d8")
+    now = datetime(2026, 12, 18, 15, 19, tzinfo=UTC)
+    common = dict(
+        tz=ZoneInfo("Asia/Kolkata"), first_day=date(2026, 12, 19), last_day=date(2026, 12, 19),
+        duration=timedelta(minutes=45), buffer=timedelta(minutes=15), step=timedelta(minutes=5),
+        staff_ids=[staff], hours=[WorkingInterval(staff, 6, time(9), time(18))], time_off=[], busy=[],
+    )
+
+    def slots(lead_minutes, horizon_days):
+        earliest, latest = booking_window(
+            now, customer_facing=True, min_lead_minutes=lead_minutes, booking_horizon_days=horizon_days
+        )
+        return open_slots(**common, earliest=earliest, latest=latest)
+
+    good = slots(60, 1)
+    assert len(good) == 100
+    assert (good[0].start_local, good[-1].start_local) == ("2026-12-19T09:00:00+05:30", "2026-12-19T17:15:00+05:30")
+    assert good[0].start_at == datetime(2026, 12, 19, 3, 30, tzinfo=UTC)
+    assert slots(43200, 1) == []  # earliest 2027-01-17 is after latest 2026-12-19

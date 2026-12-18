@@ -28,12 +28,21 @@ def test_tenant_booking_settings_have_defaults(app_engine, make_tenant):
 
 @pytest.mark.parametrize(
     "column,value",
-    [("slot_interval_minutes", 7), ("min_lead_minutes", -1), ("booking_horizon_days", 0), ("country_code", "in")],
+    [
+        ("slot_interval_minutes", 7), ("min_lead_minutes", -1), ("booking_horizon_days", 0), ("country_code", "in"),
+        ("cancel_cutoff_minutes", 10081),  # migration 0012 lowered the maximum from 43200 to 10080
+    ],
 )
 def test_tenant_booking_settings_are_checked(app_engine, make_tenant, column, value):
     tid = make_tenant()
     with pytest.raises(IntegrityError), tenant_session(tid, bind=app_engine) as s:
         s.execute(text(f"UPDATE tenants SET {column} = :v"), {"v": value})
+
+
+def test_cancel_cutoff_of_seven_days_is_accepted(app_engine, make_tenant):
+    tid = make_tenant()
+    with tenant_session(tid, bind=app_engine) as s:
+        s.execute(text("UPDATE tenants SET cancel_cutoff_minutes = 10080"))
 
 
 # --- isolation ----------------------------------------------------------------

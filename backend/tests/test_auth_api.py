@@ -199,7 +199,13 @@ def test_login_with_one_membership_issues_tokens(client):
     me = client.get("/auth/me", headers=bearer(body["access_token"])).json()
     assert me["email"] == email
     assert me["email_verified"] is False
+    slug = me["tenant"].pop("slug")
     assert me["tenant"] == body["tenant"]
+    # The slug is the tenant's own, and its public booking page answers to it.
+    with tenant_session(uuid.UUID(body["tenant"]["id"])) as s:
+        assert slug == s.execute(text("SELECT slug FROM tenants")).scalar_one()
+    assert slug.startswith("acme-hair-")
+    assert client.get(f"/public/{slug}").status_code == 200
 
 
 def test_login_sets_refresh_cookie_httponly_strict_on_auth_path(client, owner_engine):
@@ -314,6 +320,11 @@ def test_select_tenant_issues_tokens_for_the_chosen_tenant(client, two_tenant_us
     me = client.get("/auth/me", headers=bearer(body["access_token"])).json()
     assert me["tenant"]["id"] == str(b)
     assert me["tenant"]["role"] == "staff"
+    # The slug follows the tenant in the token, not the user's other tenant.
+    with tenant_session(b) as s:
+        assert me["tenant"]["slug"] == s.execute(text("SELECT slug FROM tenants")).scalar_one()
+    with tenant_session(a) as s:
+        assert me["tenant"]["slug"] != s.execute(text("SELECT slug FROM tenants")).scalar_one()
 
 
 def test_select_tenant_rejects_a_tenant_the_user_is_not_in(client, two_tenant_user, make_tenant):

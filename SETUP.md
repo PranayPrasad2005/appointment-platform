@@ -68,7 +68,7 @@ cd backend
 alembic upgrade head
 alembic current
 ```
-`alembic upgrade head` prints one `Running upgrade` line for each migration it applies (on a Phase 2 database: `0006 -> 0007` up to `0010 -> 0011`). `alembic current` should print `0011 (head)`. The migrations, in order:
+`alembic upgrade head` prints one `Running upgrade` line for each migration it applies (on a Phase 2 database: `0006 -> 0007` up to `0011 -> 0012`; on a Phase 3a database just `0011 -> 0012`). `alembic current` should print `0012 (head)`. The migrations, in order:
 
 | Migration | What it adds |
 | --- | --- |
@@ -83,6 +83,7 @@ alembic current
 | 0009 | `customers.phone` required (E.164, one per business), `bookings` with the no-overlap rule, `booking_links`, `idempotency_keys`, `outbox_events` |
 | 0010 | `booking.completed` and `booking.no_show` outbox events |
 | 0011 | `public_tenant_by_slug`, owned by `public_lookup` |
+| 0012 | Lowers the maximum `cancel_cutoff_minutes` from 43200 (30 days) to 10080 (7 days) |
 
 To look inside: `docker compose exec postgres psql -U owner -d platform -c "\dt"`.
 
@@ -118,7 +119,7 @@ $login = @{ email = "you@example.com"; password = "a long password" } | ConvertT
 $session = Invoke-RestMethod -Method Post -Uri http://localhost:8000/auth/login -ContentType "application/json" -Body $login
 Invoke-RestMethod -Uri http://localhost:8000/auth/me -Headers @{ Authorization = "Bearer $($session.access_token)" }
 ```
-Expected: your user id, email, `email_verified : True` and your tenant. To try password reset, POST `{"email": "you@example.com"}` to `/auth/forgot-password`. The worker prints a reset link; POST its token and a new password to `/auth/reset-password`.
+Expected: your user id, email, `email_verified : True` and your tenant (`id`, `name`, `role` and `slug`, the part of your public booking link after `/public/`). To try password reset, POST `{"email": "you@example.com"}` to `/auth/forgot-password`. The worker prints a reset link; POST its token and a new password to `/auth/reset-password`.
 
 In the /docs page, use the **Authorize** button with the `access_token` to call `/auth/me`.
 
@@ -149,10 +150,10 @@ Invoke-RestMethod -Method Put -Uri "$api/staff/$($staff.id)/hours" -Headers $aut
 ```
 Expected: the staff member with the service id in `service_ids`, then the seven intervals.
 
-Now act as a customer. The public pages are addressed by the business's slug, which signup made from its name. Look it up:
+Now act as a customer. The public pages are addressed by the business's slug, which signup made from its name. `/auth/me` returns it:
 ```
 $me = Invoke-RestMethod -Uri "$api/auth/me" -Headers $auth
-$slug = docker compose exec -T postgres psql -U owner -d platform -tAc "SELECT slug FROM tenants WHERE id = '$($me.tenant.id)'"
+$slug = $me.tenant.slug
 $slug
 Invoke-RestMethod -Uri "$api/public/$slug"
 ```
@@ -254,6 +255,10 @@ git push
 | `404 {"detail":"booking page not found"}` on `/public/...` | Wrong slug, or public booking is switched off: PATCH `/booking-settings` with `{"public_booking_enabled": true}` |
 | `400 idempotency_key_required` | Public bookings need an `Idempotency-Key` header (16-128 characters) |
 | `409 slot_unavailable` | That time is not an open slot: outside working hours, off the slot grid, already taken, or (for customers) sooner than the lead time (60 minutes) or past the horizon (60 days). Pick a `start_at` from `/availability` |
+| `/availability` returns `"slots": []` although hours, staff and service are set | Check the window: `GET /booking-settings`. If `min_lead_minutes` is at least `booking_horizon_days * 1440`, customers can never book (for example, a lead of 43200 minutes is 30 days). Lower the lead time: `Invoke-RestMethod -Method Patch -Uri "$api/booking-settings" -Headers $auth -ContentType "application/json" -Body '{"min_lead_minutes": 60}'` |
+| `422 empty_booking_window` on `PATCH /booking-settings` | The lead time is not shorter than the horizon. Lower `min_lead_minutes` or raise `booking_horizon_days`, in the same PATCH if needed |
+| Migration 0012 fails: `tenants with cancel_cutoff_minutes above 10080 (7 days) exist` | A tenant has a cutoff above the new maximum (for example 43200, applied from the old /docs example). Choose a new value, set it (`docker compose exec -T postgres psql -U owner -d platform -c "UPDATE tenants SET cancel_cutoff_minutes = 1440 WHERE cancel_cutoff_minutes > 10080"`), then run `alembic upgrade head` again |
+| `422 cancel_cutoff_beyond_horizon` on `PATCH /booking-settings` | The cancellation cutoff is longer than the horizon, so no booking could ever be cancelled online. Lower `cancel_cutoff_minutes` or raise `booking_horizon_days` (in the same PATCH if needed) |
 | `409 too_late` when cancelling with a manage link | Inside the cancellation cutoff (24 hours by default). The link still works; the business can cancel from the dashboard at any time |
 | `503 try_again` when booking | The database aborted the booking transaction three times in a row (deadlocks between simultaneous bookings). Nothing was booked; wait the `Retry-After` seconds (1), then send the same request again with the same `Idempotency-Key` |
 | `422 invalid_phone` | The number is not a valid phone number for the business's `country_code`; include `+<country code>` or fix the digits |

@@ -50,16 +50,44 @@ class BookingSettingsOut(BaseModel):
     public_booking_enabled: bool
 
 
+# The defaults of a new tenant (migration 0007). They are also the /docs example, so
+# "Try it out" sends harmless values instead of samples Swagger UI makes up from each
+# field's range (such as cancel_cutoff_minutes 43200).
+SETTINGS_EXAMPLE = {
+    "min_lead_minutes": 60,
+    "booking_horizon_days": 60,
+    "cancel_cutoff_minutes": 1440,
+    "slot_interval_minutes": 15,
+}
+MAX_CANCEL_CUTOFF_MINUTES = 10080  # 7 days; the database checks the same (migration 0012)
+
+
 class BookingSettingsPatch(_Patch):
+    """Change some booking settings. Leave fields out to keep them.
+
+    Combinations are checked against the stored values too: the lead time must be
+    shorter than the horizon (empty_booking_window), and the cancellation cutoff no
+    longer than the horizon (cancel_cutoff_beyond_horizon).
+    """
+
+    model_config = ConfigDict(json_schema_extra={"examples": [SETTINGS_EXAMPLE]})
     nullable: ClassVar[frozenset[str]] = frozenset({"country_code"})
 
-    timezone: str | None = None
-    country_code: str | None = None
-    min_lead_minutes: int | None = Field(default=None, ge=0, le=43200)
-    booking_horizon_days: int | None = Field(default=None, ge=1, le=730)
-    cancel_cutoff_minutes: int | None = Field(default=None, ge=0, le=43200)
-    slot_interval_minutes: Literal[5, 10, 15, 20, 30, 60] | None = None
-    public_booking_enabled: bool | None = None
+    timezone: str | None = Field(default=None, examples=["Asia/Kolkata"])
+    country_code: str | None = Field(default=None, examples=["IN"])
+    min_lead_minutes: int | None = Field(
+        default=None, ge=0, le=43200, examples=[SETTINGS_EXAMPLE["min_lead_minutes"]]
+    )
+    booking_horizon_days: int | None = Field(
+        default=None, ge=1, le=730, examples=[SETTINGS_EXAMPLE["booking_horizon_days"]]
+    )
+    cancel_cutoff_minutes: int | None = Field(
+        default=None, ge=0, le=MAX_CANCEL_CUTOFF_MINUTES, examples=[SETTINGS_EXAMPLE["cancel_cutoff_minutes"]]
+    )
+    slot_interval_minutes: Literal[5, 10, 15, 20, 30, 60] | None = Field(
+        default=None, examples=[SETTINGS_EXAMPLE["slot_interval_minutes"]]
+    )
+    public_booking_enabled: bool | None = Field(default=None, examples=[True])
 
     @field_validator("timezone")
     @classmethod

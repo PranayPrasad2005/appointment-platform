@@ -71,6 +71,18 @@ class InvalidInput(BookingError):
     status, code, message = 422, "invalid_input", "invalid input"
 
 
+class EmptyBookingWindow(InvalidInput):
+    """Lead time at least as long as the horizon: no start time could ever be both early and late enough."""
+    code = "empty_booking_window"
+    message = "min_lead_minutes must be shorter than booking_horizon_days, or customers can never book"
+
+
+class CancelCutoffBeyondHorizon(InvalidInput):
+    """A cutoff longer than the horizon: every booking would be inside it from the moment it is made."""
+    code = "cancel_cutoff_beyond_horizon"
+    message = "cancel_cutoff_minutes cannot be longer than booking_horizon_days, or no booking could be cancelled online"
+
+
 class DuplicatePhone(BookingError):
     """Dashboard only: a customer with this phone already exists in the tenant."""
     status, code, message = 409, "duplicate_phone", "a customer with this phone number already exists"

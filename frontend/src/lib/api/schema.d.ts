@@ -852,6 +852,12 @@ export interface components {
              * Format: date-time
              */
             end_at: string;
+            /**
+             * Blocks Until
+             * Format: date-time
+             * @description end_at plus the service's buffer: the time stays blocked until then
+             */
+            blocks_until: string;
             /** Status */
             status: string;
             /** Source */
@@ -2665,6 +2671,8 @@ export interface operations {
                 staff_id?: string | null;
                 customer_id?: string | null;
                 status?: string | null;
+                /** @description By start time; desc pages from the newest */
+                order?: "asc" | "desc";
                 cursor?: string | null;
                 limit?: number;
             };

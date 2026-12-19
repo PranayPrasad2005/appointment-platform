@@ -345,6 +345,7 @@ class BookingOut(BaseModel):
     customer_note: str | None
     start_at: datetime
     end_at: datetime
+    blocks_until: datetime = Field(description="end_at plus the service's buffer: the time stays blocked until then")
     status: str
     source: str
     price_minor: int

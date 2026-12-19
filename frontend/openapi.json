@@ -1762,6 +1762,22 @@
             }
           },
           {
+            "name": "order",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "enum": [
+                "asc",
+                "desc"
+              ],
+              "type": "string",
+              "description": "By start time; desc pages from the newest",
+              "default": "asc",
+              "title": "Order"
+            },
+            "description": "By start time; desc pages from the newest"
+          },
+          {
             "name": "cursor",
             "in": "query",
             "required": false,
@@ -2677,6 +2693,12 @@
             "format": "date-time",
             "title": "End At"
           },
+          "blocks_until": {
+            "type": "string",
+            "format": "date-time",
+            "title": "Blocks Until",
+            "description": "end_at plus the service's buffer: the time stays blocked until then"
+          },
           "status": {
             "type": "string",
             "title": "Status"
@@ -2772,6 +2794,7 @@
           "customer_note",
           "start_at",
           "end_at",
+          "blocks_until",
           "status",
           "source",
           "price_minor",

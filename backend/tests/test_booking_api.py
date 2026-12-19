@@ -214,6 +214,37 @@ def test_list_filters_and_pages(api, salon):
     assert api.get("/bookings", params={"cursor": "garbage"}, headers=salon.owner.headers).status_code == 422
 
 
+def test_newest_first_order_pages_backwards(api, salon):
+    ids = [booked(api, salon.owner, body(salon, start=at(h), staff=salon.ben, phone=f"+9198765432{h:02d}"))["id"]
+           for h in (9, 10, 11)]
+    seen, cursor = [], None
+    while True:
+        params = {"order": "desc", "limit": 2, **({"cursor": cursor} if cursor else {})}
+        page = api.get("/bookings", params=params, headers=salon.owner.headers).json()
+        seen += [b["id"] for b in page["items"]]
+        cursor = page["next_cursor"]
+        if not cursor:
+            break
+    assert seen == ids[::-1]
+    assert api.get("/bookings", params={"order": "sideways"}, headers=salon.owner.headers).status_code == 422
+
+
+def test_newest_first_still_limits_staff_to_their_own(api, salon, two_bookings):
+    mine, _ = two_bookings
+    items = api.get("/bookings", params={"order": "desc"}, headers=salon.asha_login.headers).json()["items"]
+    assert [b["id"] for b in items] == [mine["id"]]
+
+
+def test_blocks_until_includes_the_buffer(api, app_engine, salon):
+    svc = add_service(app_engine, salon.tid, name="Colour", duration=30, buffer=15)
+    link(app_engine, salon.tid, uuid.UUID(salon.ben), svc)
+    b = booked(api, salon.owner, {**body(salon, staff=salon.ben), "service_id": str(svc)})
+    end = datetime.fromisoformat(b["end_at"])
+    assert datetime.fromisoformat(b["blocks_until"]) - end == timedelta(minutes=15)
+    plain = booked(api, salon.owner, body(salon, start=at(11), staff=salon.ben, phone="+919812345678"))
+    assert plain["blocks_until"] == plain["end_at"]
+
+
 def test_local_date_filter_uses_the_business_timezone(api, salon):
     # 05:00 IST on DAY is still the previous day in UTC (23:30): it must count as DAY.
     early = datetime.combine(DAY, time(5, 0), tzinfo=KOLKATA)

@@ -8,6 +8,7 @@ create bookings only for themselves.
 import uuid
 from dataclasses import asdict
 from datetime import date, timedelta
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Header, HTTPException, Query, Response, status
 
@@ -61,6 +62,7 @@ def list_bookings(
     staff_id: uuid.UUID | None = None,
     customer_id: uuid.UUID | None = None,
     status_: str | None = Query(default=None, alias="status", pattern="^(confirmed|cancelled|completed|no_show)$"),
+    order: Literal["asc", "desc"] = Query(default="asc", description="By start time; desc pages from the newest"),
     cursor: str | None = Query(default=None, max_length=500),
     limit: int = Query(default=50, ge=1, le=100),
     user: CurrentUser = Depends(current_user),
@@ -81,6 +83,7 @@ def list_bookings(
             status=status_,
             cursor=cursor,
             limit=limit,
+            newest_first=order == "desc",
         )
     return BookingPage(items=[_out(v) for v in items], next_cursor=next_cursor)
 

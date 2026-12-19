@@ -78,6 +78,51 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/auth/tenants": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * My Tenants
+         * @description The businesses the signed-in user belongs to, for the dashboard's business switcher.
+         */
+        get: operations["my_tenants_auth_tenants_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/auth/switch-tenant": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Switch Tenant
+         * @description Move this signed-in session to another of the user's businesses.
+         *
+         *     Needs a valid access token (so another site cannot trigger it with the
+         *     cookie alone). The membership is checked again now; then this session's
+         *     refresh token is revoked and a new one is issued for the chosen tenant, so
+         *     the old business's session ends here.
+         */
+        post: operations["switch_tenant_auth_switch_tenant_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/auth/refresh": {
         parameters: {
             query?: never;
@@ -229,6 +274,26 @@ export interface paths {
         head?: never;
         /** Patch Settings */
         patch: operations["patch_settings_booking_settings_patch"];
+        trace?: never;
+    };
+    "/booking-settings/options": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Get Settings Options
+         * @description Timezones, countries and each country's default currency, for the settings and service forms.
+         */
+        get: operations["get_settings_options_booking_settings_options_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
         trace?: never;
     };
     "/staff": {
@@ -728,6 +793,16 @@ export interface components {
              */
             source: "staff" | "chat" | "voice";
         };
+        /**
+         * BookingOptionsOut
+         * @description Values the settings form offers; they all pass the PATCH validation.
+         */
+        BookingOptionsOut: {
+            /** Timezones */
+            timezones: string[];
+            /** Countries */
+            countries: components["schemas"]["CountryOption"][];
+        };
         /** BookingOut */
         BookingOut: {
             /**
@@ -880,6 +955,24 @@ export interface components {
         CancelIn: {
             /** Reason */
             reason?: string | null;
+        };
+        /** CountryOption */
+        CountryOption: {
+            /**
+             * Code
+             * @description Two-letter region code accepted as country_code
+             */
+            code: string;
+            /**
+             * Currency
+             * @description Default currency for new services in this country
+             */
+            currency: string | null;
+            /**
+             * Timezones
+             * @description Current IANA timezones used in this country
+             */
+            timezones: string[];
         };
         /** CustomerDetails */
         CustomerDetails: {
@@ -1423,6 +1516,14 @@ export interface components {
              */
             status: "completed" | "no_show";
         };
+        /** SwitchTenantIn */
+        SwitchTenantIn: {
+            /**
+             * Tenant Id
+             * Format: uuid
+             */
+            tenant_id: string;
+        };
         /**
          * TenantChoiceOut
          * @description Correct password, several tenants: pick one with POST /auth/select-tenant.
@@ -1598,6 +1699,68 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["MeOut"];
+                };
+            };
+        };
+    };
+    my_tenants_auth_tenants_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["TenantOut"][];
+                };
+            };
+        };
+    };
+    switch_tenant_auth_switch_tenant_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: {
+                refresh_token?: string | null;
+            };
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["SwitchTenantIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionOut"];
+                };
+            };
+            /** @description Not a member of that tenant */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -1858,6 +2021,26 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    get_settings_options_booking_settings_options_get: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["BookingOptionsOut"];
                 };
             };
         };

@@ -48,6 +48,10 @@ class SelectTenantIn(BaseModel):
     tenant_id: uuid.UUID
 
 
+class SwitchTenantIn(BaseModel):
+    tenant_id: uuid.UUID
+
+
 class TenantOut(BaseModel):
     id: uuid.UUID
     name: str

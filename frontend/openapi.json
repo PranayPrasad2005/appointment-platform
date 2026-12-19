@@ -163,6 +163,105 @@
         ]
       }
     },
+    "/auth/tenants": {
+      "get": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "My Tenants",
+        "description": "The businesses the signed-in user belongs to, for the dashboard's business switcher.",
+        "operationId": "my_tenants_auth_tenants_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "items": {
+                    "$ref": "#/components/schemas/TenantOut"
+                  },
+                  "type": "array",
+                  "title": "Response My Tenants Auth Tenants Get"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/auth/switch-tenant": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Switch Tenant",
+        "description": "Move this signed-in session to another of the user's businesses.\n\nNeeds a valid access token (so another site cannot trigger it with the\ncookie alone). The membership is checked again now; then this session's\nrefresh token is revoked and a new one is issued for the chosen tenant, so\nthe old business's session ends here.",
+        "operationId": "switch_tenant_auth_switch_tenant_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "refresh_token",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Refresh Token"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/SwitchTenantIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionOut"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "Not a member of that tenant"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/auth/refresh": {
       "post": {
         "tags": [
@@ -479,6 +578,33 @@
               "application/json": {
                 "schema": {
                   "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        },
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ]
+      }
+    },
+    "/booking-settings/options": {
+      "get": {
+        "tags": [
+          "booking setup"
+        ],
+        "summary": "Get Settings Options",
+        "description": "Timezones, countries and each country's default currency, for the settings and service forms.",
+        "operationId": "get_settings_options_booking_settings_options_get",
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/BookingOptionsOut"
                 }
               }
             }
@@ -2444,6 +2570,31 @@
         "title": "BookingIn",
         "description": "Dashboard booking. Give customer_id for a known customer, or customer details (matched by phone)."
       },
+      "BookingOptionsOut": {
+        "properties": {
+          "timezones": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Timezones"
+          },
+          "countries": {
+            "items": {
+              "$ref": "#/components/schemas/CountryOption"
+            },
+            "type": "array",
+            "title": "Countries"
+          }
+        },
+        "type": "object",
+        "required": [
+          "timezones",
+          "countries"
+        ],
+        "title": "BookingOptionsOut",
+        "description": "Values the settings form offers; they all pass the PATCH validation."
+      },
       "BookingOut": {
         "properties": {
           "id": {
@@ -2858,6 +3009,42 @@
         "additionalProperties": false,
         "type": "object",
         "title": "CancelIn"
+      },
+      "CountryOption": {
+        "properties": {
+          "code": {
+            "type": "string",
+            "title": "Code",
+            "description": "Two-letter region code accepted as country_code"
+          },
+          "currency": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Currency",
+            "description": "Default currency for new services in this country"
+          },
+          "timezones": {
+            "items": {
+              "type": "string"
+            },
+            "type": "array",
+            "title": "Timezones",
+            "description": "Current IANA timezones used in this country"
+          }
+        },
+        "type": "object",
+        "required": [
+          "code",
+          "currency",
+          "timezones"
+        ],
+        "title": "CountryOption"
       },
       "CustomerDetails": {
         "properties": {
@@ -4118,6 +4305,20 @@
           "status"
         ],
         "title": "StatusIn"
+      },
+      "SwitchTenantIn": {
+        "properties": {
+          "tenant_id": {
+            "type": "string",
+            "format": "uuid",
+            "title": "Tenant Id"
+          }
+        },
+        "type": "object",
+        "required": [
+          "tenant_id"
+        ],
+        "title": "SwitchTenantIn"
       },
       "TenantChoiceOut": {
         "properties": {

@@ -1,6 +1,6 @@
-# Setup on your own machine (Phases 1, 2, 3a and 3b step 1)
+# Setup on your own machine (Phases 1, 2, 3a and 3b steps 1 and 2a)
 
-Goal: run PostgreSQL and Redis in Docker, run the API and the email worker on your computer, try signup, login and password reset, set up a business and take a booking through the public booking API, run the Hourloom web app, and run the tests.
+Goal: run PostgreSQL and Redis in Docker, run the API and the email worker on your computer, try signup, login and password reset, set up a business and take a booking through the public booking API, run the Hourloom web app and set the business up in its dashboard, and run the tests.
 
 All commands are for Windows PowerShell, run from the project folder unless a step says `cd backend`.
 
@@ -201,7 +201,7 @@ The tests create their own throwaway database (`platform_test`), so they need th
 $env:TEST_OWNER_URL="postgresql+psycopg://owner:owner_password@localhost:5432/platform_test"
 pytest -q
 ```
-Expected: `513 passed` (about 50 seconds). Lint: `ruff check .`, expected `All checks passed!`. Both tools come from `requirements-dev.txt` (step 4).
+Expected: `525 passed` (about 50 seconds). Lint: `ruff check .`, expected `All checks passed!`. Both tools come from `requirements-dev.txt` (step 4).
 
 ## 9b. Run the web app (Phase 3b)
 The Hourloom web app lives in `frontend/` (Next.js, TypeScript). It talks to the API from step 6, which must be running, and it shows the emails from step 7's worker as links you can open.
@@ -238,7 +238,7 @@ npm run typecheck
 npm test
 npm run build
 ```
-Expected: no lint output, no type errors, `Tests  113 passed`, and a build that lists every route as `ƒ (Dynamic)`.
+Expected: no lint output, no type errors, `Tests  177 passed`, and a build that lists every route as `ƒ (Dynamic)`.
 
 **After changing the API**, regenerate the TypeScript types from the backend (it uses `backend\.venv` if it exists, or `$env:PYTHON`):
 ```
@@ -247,6 +247,85 @@ npm run api:types
 It rewrites `frontend/openapi.json` and `frontend/src/lib/api/schema.d.ts`. Commit both; CI fails if they are out of date.
 
 **See the security headers:** in Chrome DevTools, open Network, click the `login` document, and look at its Response Headers. You should see `content-security-policy` with a `'nonce-...'` that changes on every reload, `x-frame-options: DENY`, and on `/reset-password` `referrer-policy: no-referrer`. The Console must show no CSP errors.
+
+## 9c. Set the business up in the dashboard (Phase 3b step 2a)
+The dashboard now has an app shell and three setup screens: **Settings**, **Services** and **Team**. Today, Calendar, Bookings and Customers are in the navigation; only Today shows something real yet (a setup checklist and your booking link).
+
+**Start it.** You need four terminals, as in steps 6, 7 and 9b:
+1. Databases: `docker compose up -d postgres redis`
+2. API (step 6): `cd backend`, `.venv\Scripts\Activate.ps1`, `uvicorn app.main:app --reload`
+3. Email worker (step 7), so the signup links appear: `cd backend`, `.venv\Scripts\Activate.ps1`, `python -m app.email.worker`
+4. Web app: `cd frontend`, `npm ci` (once after pulling, because `package-lock.json` may have changed), `npm run dev`
+
+No migration is needed: this step adds no tables. If you pulled after changing the API yourself, run `npm run api:types` in `frontend` and check that `git status` shows no change.
+
+**Prepare two accounts.** The staff-role check and the business switcher need a second login, and there is no invite flow yet (it is the next planned step), so you add the membership with one SQL command.
+1. On http://localhost:3000/signup, create **your** account (for example `you@example.com`, business "Asha Hair Studio") and open its verify link from the worker's terminal.
+2. Log out, then create a **second** account (`staff@example.com`, business "Bloom Skin Clinic").
+3. Make the second account a staff member of your business. Replace the two emails with yours:
+```
+docker compose exec -T postgres psql -U owner -d platform -c "INSERT INTO memberships (tenant_id, user_id, role) SELECT m.tenant_id, (SELECT id FROM users WHERE email = 'staff@example.com'), 'staff' FROM memberships m JOIN users u ON u.id = m.user_id WHERE u.email = 'you@example.com' AND m.role = 'owner'"
+```
+Expected: `INSERT 0 1`. `staff@example.com` now belongs to two businesses: their own (as owner) and yours (as staff).
+
+**Click-through test.** Use Chrome. Each step says what you should see.
+
+*Shell (window at least 1024px wide)*
+1. Log in as `you@example.com`. Expected: the **Today** page. On the left: the wordmark, your business name, an **Owner** badge, then "Your day" (Today, Calendar, Bookings, Customers) and "Set up" (Services, Team, Settings). At the bottom: your email and "Account and businesses".
+2. Press Tab once on a fresh page load. Expected: a "Skip to content" link appears top left; Enter moves focus to the page content.
+3. Open Calendar, Bookings and Customers. Expected: each page has its title and a "Coming in the next update" note.
+
+*Settings*
+4. Open **Settings**. Expected: Country, Timezone, Lead time (a number plus hours or days), Book ahead up to (days), Cancellation cutoff (hours), Start times every, Accept online bookings, and your booking link with **Copy link**.
+5. Click Country, type `indi`. Expected: **India** is the first option. Press Enter. A note says "India uses Asia/Kolkata" with a **Use Asia/Kolkata** button; click it.
+6. Set Lead time to `3` **days** and Book ahead up to `2`, then **Save settings**. Expected: nothing is sent. Red messages under both fields say the lead time must be shorter than how far ahead customers can book.
+7. Set Lead time to `2` **hours**, Book ahead to `60`, Cutoff to `12`, then **Save settings**. Expected: because the timezone changed, a dialog asks "Change the timezone to Asia/Kolkata?". It says that existing bookings keep their times and that working hours are read in the new zone. Choose **Change timezone**. Expected: a "Settings saved" toast.
+8. Reload the page to see what was stored. Expected: Lead time `2 hours`, horizon `60`, cutoff `12` hours. (The API stores 120, 60 and 720 minutes.)
+9. Switch **Accept online bookings** off. Expected, before you save: a yellow "Online booking is off" warning saying the link shows "not found". Switch it back on (or save it off, then on again).
+10. Click **Copy link** and paste into the address bar. Expected: `http://localhost:3000/book/<your-slug>` (the booking page itself arrives in a later step, so it shows "not found" for now).
+
+*Services*
+11. Open **Services**. Expected: "No services yet" and **Add your first service**. Click it.
+12. Name `Haircut and blow-dry`, price `499.50` (a **₹** sits in front of the field), click the **45 min** preset and the **10 min** buffer preset, then **Add service**. Expected: the service in the list as `45 min + 10 min buffer`, `₹499.50`.
+13. Prove the price went in as paise: in PowerShell
+```
+$api = "http://localhost:8000"
+$session = Invoke-RestMethod -Method Post -Uri "$api/auth/login" -ContentType "application/json" -Body '{"email": "you@example.com", "password": "<your password>"}'
+$auth = @{ Authorization = "Bearer $($session.access_token)" }
+Invoke-RestMethod -Uri "$api/services" -Headers $auth | Format-Table name, price_minor, currency
+```
+Expected: `Haircut and blow-dry  49950  INR`. (Your account has one business, so login returns a session directly.)
+14. Add another service with price `12.345`. Expected: "Enter an amount like 499 or 499.50." and nothing is sent. Use `300`.
+15. Click **Deactivate** on one service. Expected: a dialog explaining that existing bookings keep their price. Confirm. Expected: it disappears from the list; "Show inactive services (1)" brings it back with an **Inactive** badge and **Reactivate**.
+
+*Team*
+16. Open **Team** and **Add the first person** (`Asha`). Expected: you land on Asha's page, with a **No login** badge.
+17. Tick **Haircut and blow-dry** under Services and **Save services**. Expected: "Services saved".
+18. Weekly hours: click **+ Add hours** on Monday (09:00–17:00), then **+ Add interval** (18:00–22:00). Change the second interval's From to `12:00`. Expected: both Monday intervals say "Overlaps another interval on this day.", a line says "Fix 2 problems before saving.", and **Save hours** is disabled.
+19. Change the first interval's To to `11:00`. Expected: the messages disappear (09:00–11:00 and 12:00–22:00 is a split shift). Click **Copy Monday to Tue–Fri**, then **Save hours**. Expected: "Working hours saved"; Monday shows `12 h`.
+20. **Add time off** for tomorrow (whole day, reason "Doctor"). Expected: it appears in Asha's Time off list.
+21. Back on **Team**, under Business holidays, **Add a holiday** for a date next week (reason "Diwali"). Expected: it shows in the list, and on Asha's page as "Business closed" (read-only there).
+22. Make a booking for Asha so the next step has something to warn about. In the same PowerShell window as step 13:
+```
+$svc = (Invoke-RestMethod -Uri "$api/services" -Headers $auth) | Where-Object name -eq "Haircut and blow-dry" | Select-Object -First 1
+$day = (Get-Date).AddDays(1).ToString("yyyy-MM-dd")
+$end = (Get-Date).AddDays(7).ToString("yyyy-MM-dd")
+$slot = (Invoke-RestMethod -Uri "$api/availability?service_id=$($svc.id)&from=$day&to=$end" -Headers $auth).slots[0]
+Invoke-RestMethod -Method Post -Uri "$api/bookings" -Headers $auth -ContentType "application/json" -Body (@{ service_id = $svc.id; start_at = $slot.start_at; customer = @{ name = "Priya"; phone = "+919876543210" } } | ConvertTo-Json)
+```
+Expected: the booking, with `"status": "confirmed"`. The parentheses around the first `Invoke-RestMethod` matter: without them Windows PowerShell passes the whole list to `Where-Object` as one item and finds nothing.
+23. On Asha's page, click **Deactivate**. Expected: "1 upcoming confirmed booking", the date of the next one, and advice to reassign or cancel it first. Choose **Keep as it is** (or deactivate: it is allowed, and **Reactivate** undoes it).
+
+*Staff role (read-only)*
+24. Log out, log in as `staff@example.com`. Expected: **Choose a business**; pick yours. The badge says **Staff**.
+25. Open Services, Team, Asha's page and Settings. Expected: everything is visible, but there are no Add, Edit, Deactivate, Rename or Save buttons, the settings fields are greyed out, and each page says "View only". The server refuses writes from staff anyway (403); hiding the buttons only spares them the error.
+
+*Business switcher and phone layout*
+26. Still as `staff@example.com`, open **Account and businesses** (bottom left). Expected: "Switch business" lists their own business. Choose it. Expected: you land on Today of that business as **Owner**, and its (empty) services list shows, with nothing left over from the other business.
+27. Open DevTools (F12), turn on the device toolbar (Ctrl+Shift+M) and pick a phone about 390px wide. Expected: a top bar with the business name and role, and a bottom bar with Today, Calendar, Bookings and **More**. More opens a sheet with Customers, Services, Team, Settings, Switch business and Log out. No page scrolls sideways.
+28. Keyboard only (Tab, Shift+Tab, Enter, Space, arrows, Esc): open the user menu, move through it with the arrows, close it with Esc; in Settings, type in the Timezone picker, move with the arrows and choose with Enter. Every focused control shows an indigo ring.
+
+**Checks** in `frontend`: `npm run lint`, `npm run typecheck`, `npm test` (expected `Tests  177 passed`), `npm run build`. In `backend`: `pytest -q` (expected `525 passed`) and `ruff check .`.
 
 ## 10. Run everything in Docker instead
 ```
@@ -319,6 +398,11 @@ git push
 | CI job `api-types` fails: `git diff --exit-code` | The API changed but the generated types did not; run `npm run api:types` in `frontend` and commit both files |
 | Web app: the console shows `Refused to execute inline script because it violates the following Content Security Policy` | A script without the page's nonce. Do not add inline `<script>` tags; use `next/script`, which gets the nonce automatically |
 | Web app: a verify or reset link says "This link does not work" | The link was used already, has expired, or is an old `?token=` link from before Phase 3b (they now use `#token=`). Ask for a new one |
+| Dashboard: a page says "View only" and has no Save button | You are signed in with the staff role in this business; owners and managers change setup. Switch business, or log in as the owner |
+| Dashboard: "Choose your country first" when adding a service | New services take the currency of the business's country; set Country in Settings first |
+| Dashboard: Save stays disabled in Weekly hours | A day has an overlap, an end before its start, or an empty time; the red messages show where. Save also waits until something changed |
+| Dashboard: "Could not switch business" | The membership was removed, or the switch limit (30 an hour) was reached; log out and in again |
+| Step 9c: `INSERT 0 0` from the membership command | One of the two emails is wrong, or `you@example.com` is not an owner; check the spelling and run it again |
 | `ModuleNotFoundError: app` | Run commands from the `backend` folder |
 | `ModuleNotFoundError` for fastapi, redis, jwt... | The venv is not active in this terminal; run `.venv\Scripts\Activate.ps1` |
 | Tests: `password authentication failed` | `TEST_OWNER_URL` is not set in this terminal |

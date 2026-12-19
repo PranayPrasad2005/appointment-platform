@@ -2,7 +2,7 @@
 
 Multi-tenant appointment and customer-engagement platform: web dashboard, WhatsApp chat and voice agents, n8n workflows, email.
 Full design: `docs/design.md` (read the relevant section before starting a phase). Build order: the 8 phases in its roadmap.
-Current state: Phase 1 (foundation), Phase 2 (auth and email, migrations 0002-0006) and Phase 3a (booking engine backend, migrations 0007-0012) done. Phase 3b (Next.js dashboard and public booking pages) in progress: step 1 (frontend foundation in `frontend/`, product name Hourloom) and step 2a (app shell; settings, services and team screens; business switcher) done; next, the invite flow and members list, then the remaining dashboard screens (Today, calendar, bookings, customers).
+Current state: Phase 1 (foundation), Phase 2 (auth and email, migrations 0002-0006) and Phase 3a (booking engine backend, migrations 0007-0012) done. Phase 3b (Next.js dashboard and public booking pages) in progress: step 1 (frontend foundation in `frontend/`, product name Hourloom), step 2a (app shell; settings, services and team screens; business switcher) and step 2b (Today, calendar, bookings with drawer, new booking, customers) done; next, the invite flow and members list, then the public booking pages.
 
 ## Stack
 - Backend: Python 3.12, FastAPI, SQLAlchemy 2, Alembic, PostgreSQL 16 with row-level security, Redis. Modular monolith in `backend/app`.

@@ -1,15 +1,16 @@
 import type { Metadata } from "next";
+import { Suspense } from "react";
 
-import { ComingSoon } from "../coming-soon";
+import { LoadingBlock } from "@/components/ui/skeleton";
+
+import { BookingsScreen } from "./bookings-screen";
 
 export const metadata: Metadata = { title: "Bookings" };
 
 export default function BookingsPage() {
   return (
-    <ComingSoon
-      title="Bookings"
-      description="Every booking, upcoming and past, with search and filters."
-      next="You will be able to add a walk-in, cancel, and mark bookings completed or no-show here."
-    />
+    <Suspense fallback={<LoadingBlock label="Loading bookings" />}>
+      <BookingsScreen />
+    </Suspense>
   );
 }

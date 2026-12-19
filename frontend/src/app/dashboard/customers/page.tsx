@@ -1,15 +1,16 @@
 import type { Metadata } from "next";
+import { Suspense } from "react";
 
-import { ComingSoon } from "../coming-soon";
+import { LoadingBlock } from "@/components/ui/skeleton";
+
+import { CustomersScreen } from "./customers-screen";
 
 export const metadata: Metadata = { title: "Customers" };
 
 export default function CustomersPage() {
   return (
-    <ComingSoon
-      title="Customers"
-      description="The people who book with you, found by name or phone number."
-      next="Customers are created automatically when they book. Their list, history and notes will appear here."
-    />
+    <Suspense fallback={<LoadingBlock label="Loading customers" />}>
+      <CustomersScreen />
+    </Suspense>
   );
 }

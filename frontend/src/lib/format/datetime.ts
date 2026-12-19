@@ -87,6 +87,11 @@ export function formatWallDate(value: string): string {
   return formatter("UTC", DATE).format(wallDate(value));
 }
 
+/** A local date "2027-01-11" -> "Mon, 11 Jan" (calendar column headings), as written. */
+export function formatWallDay(value: string): string {
+  return formatter("UTC", { weekday: "short", day: "numeric", month: "short" }).format(wallDate(value));
+}
+
 /** "2026-12-25T13:30:00" -> "1:30 pm", as written. */
 export function formatWallTime(value: string): string {
   return formatter("UTC", TIME).format(wallDate(value));

@@ -1,4 +1,4 @@
-# Setup on your own machine (Phases 1, 2, 3a and 3b steps 1 and 2a)
+# Setup on your own machine (Phases 1, 2, 3a and 3b steps 1, 2a and 2b)
 
 Goal: run PostgreSQL and Redis in Docker, run the API and the email worker on your computer, try signup, login and password reset, set up a business and take a booking through the public booking API, run the Hourloom web app and set the business up in its dashboard, and run the tests.
 
@@ -273,7 +273,7 @@ Expected: `INSERT 0 1`. `staff@example.com` now belongs to two businesses: their
 *Shell (window at least 1024px wide)*
 1. Log in as `you@example.com`. Expected: the **Today** page. On the left: the wordmark, your business name, an **Owner** badge, then "Your day" (Today, Calendar, Bookings, Customers) and "Set up" (Services, Team, Settings). At the bottom: your email and "Account and businesses".
 2. Press Tab once on a fresh page load. Expected: a "Skip to content" link appears top left; Enter moves focus to the page content.
-3. Open Calendar, Bookings and Customers. Expected: each page has its title and a "Coming in the next update" note.
+3. Open Calendar, Bookings and Customers. Expected: since step 2b these are real screens (see 9d).
 
 *Settings*
 4. Open **Settings**. Expected: Country, Timezone, Lead time (a number plus hours or days), Book ahead up to (days), Cancellation cutoff (hours), Start times every, Accept online bookings, and your booking link with **Copy link**.
@@ -325,7 +325,72 @@ Expected: the booking, with `"status": "confirmed"`. The parentheses around the 
 27. Open DevTools (F12), turn on the device toolbar (Ctrl+Shift+M) and pick a phone about 390px wide. Expected: a top bar with the business name and role, and a bottom bar with Today, Calendar, Bookings and **More**. More opens a sheet with Customers, Services, Team, Settings, Switch business and Log out. No page scrolls sideways.
 28. Keyboard only (Tab, Shift+Tab, Enter, Space, arrows, Esc): open the user menu, move through it with the arrows, close it with Esc; in Settings, type in the Timezone picker, move with the arrows and choose with Enter. Every focused control shows an indigo ring.
 
-**Checks** in `frontend`: `npm run lint`, `npm run typecheck`, `npm test` (expected `Tests  177 passed`), `npm run build`. In `backend`: `pytest -q` (expected `525 passed`) and `ruff check .`.
+**Checks**: see the end of 9d for the current test counts.
+
+## 9d. Daily work in the dashboard (Phase 3b step 2b)
+Today, Calendar, Bookings, New booking and Customers are now real screens. Start the four terminals exactly as in 9c. **No migration** is needed: the API gained two read-only things (`blocks_until` on every booking, and `order=desc` on `GET /bookings`), and no table changed. After pulling, run `npm ci` in `frontend` once.
+
+**Before you start** you need what 9c built: your owner account, the staff account added to your business, a service (`Haircut and blow-dry`, 45 min + 10 min buffer) and Asha with hours and that service. Add a second person, `Ben`, with the same service and hours Monday to Sunday 09:00–17:00, so the calendar has two columns.
+
+**Link the staff login to Asha** (there is no invite flow yet). Replace the email if yours differs:
+```
+docker compose exec -T postgres psql -U owner -d platform -c "UPDATE staff_members SET user_id = (SELECT id FROM users WHERE email = 'staff@example.com') WHERE name = 'Asha' AND tenant_id = (SELECT m.tenant_id FROM memberships m JOIN users u ON u.id = m.user_id WHERE u.email = 'you@example.com' AND m.role = 'owner')"
+```
+Expected: `UPDATE 1`. Asha's page on Team now shows **Has a login**.
+
+**Click-through test.** Chrome, window at least 1024px wide, logged in as `you@example.com`.
+
+*New booking*
+1. Open **Bookings** and click **New booking**. Expected: three sections: Customer, Service and time, Note.
+2. Click **Add a new customer**. Name `Meera`, phone `98765 11111` (no country code). Choose the service. Expected: times appear as buttons under Morning, Afternoon and Evening, in your business's timezone. Pick one and click **Book**.
+   Expected: a "Booking made" toast, then the **Calendar** day view on that date with the booking drawer open. The customer's phone shows as `+919876511111`: the server normalised it.
+3. Click **New booking** again, **Add a new customer**, name `Meera again`, the same phone `98765 11111`, choose the service and a time, **Book**. Expected: nothing is booked; a yellow note says "This phone number belongs to an existing customer" with **Use Meera**. Click it. Expected: Meera is selected (with **Change**). Book.
+4. Slot taken: open **New booking** in two tabs. In both, pick an existing customer, the same service, **Ben**, the same date and the same time. Book in tab one, then in tab two. Expected in tab two: "Someone else booked that time", the time buttons refresh without that time, and the customer and service stay chosen. Pick another time and book.
+5. Retry safety (optional, PowerShell): one Idempotency-Key books once, however often it is sent.
+```
+$api = "http://localhost:8000"
+$session = Invoke-RestMethod -Method Post -Uri "$api/auth/login" -ContentType "application/json" -Body '{"email": "you@example.com", "password": "<your password>"}'
+$auth = @{ Authorization = "Bearer $($session.access_token)"; "Idempotency-Key" = [guid]::NewGuid().ToString() }
+$svc = (Invoke-RestMethod -Uri "$api/services" -Headers $auth) | Where-Object active | Select-Object -First 1
+$day = (Get-Date).AddDays(2).ToString("yyyy-MM-dd")
+$slot = (Invoke-RestMethod -Uri "$api/availability?service_id=$($svc.id)&from=$day" -Headers $auth).slots[0]
+$body = @{ service_id = $svc.id; start_at = $slot.start_at; customer = @{ name = "Kiran"; phone = "+919800000001" } } | ConvertTo-Json
+$a = Invoke-WebRequest -Method Post -Uri "$api/bookings" -Headers $auth -ContentType "application/json" -Body $body -UseBasicParsing
+$b = Invoke-WebRequest -Method Post -Uri "$api/bookings" -Headers $auth -ContentType "application/json" -Body $body -UseBasicParsing
+($a.Content | ConvertFrom-Json).id; ($b.Content | ConvertFrom-Json).id; $b.Headers["Idempotent-Replayed"]
+```
+   Expected: the same id twice, then `true`. (`you@example.com` has one business, so login returns a session directly.)
+
+*Calendar*
+6. Open **Calendar**. Expected: a column per active team member (Asha, Ben), a time gutter on the left, grey shading outside working hours, your bookings as indigo blocks at their times, and a fine hatched strip under each booking for the 10-minute buffer. On today, an indigo line marks the current time. The grid has scrolled to the start of work (or to now).
+7. Press Tab until a booking block is focused (indigo ring), then Enter. Expected: the booking drawer opens. Esc closes it and focus returns to the block.
+8. Click **›** and **‹**, **Today**, and pick a date in **Date**. Expected: the address bar shows `?view=day&date=...`; reloading keeps the view.
+9. Click **Week**. Expected: seven columns for one person (the **Team member** picker chooses who), `view=week&staff=...` in the address bar.
+10. Time off: Asha's "Doctor" day from 9c is shaded with diagonal lines; hover it to see the reason. The business holiday shades every column.
+11. Daylight saving check: in **Settings** set the timezone to `Europe/London` (country United Kingdom), save, then open `http://localhost:3000/dashboard/calendar?view=week&date=2027-03-28`. Expected: the Sunday column is headed "Clocks go forward: 23-hour day", is one hour shorter, and labels its own hours (00:00, 02:00, 03:00...). `date=2027-10-31` shows "Clocks go back: 25-hour day" with 01:00 twice. **Set the timezone back** to `Asia/Kolkata` afterwards.
+12. Inactive staff keep their bookings: deactivate Ben on Team (confirm), go back to the calendar on a day with one of his bookings. Expected: Ben's column is still there with an **Inactive** badge. On a day without his bookings he is gone. Reactivate Ben.
+
+*Today*
+13. Open **Today**. Expected: the date in the business timezone, a line like "3 booked · 2 still to come.", the day's bookings grouped by team member, and the next one highlighted with an indigo thread and **Next** (or **Now** while it runs). The setup checklist is gone once all four steps are done.
+14. Not marked yet: on Services add `Quick check`, 15 min, no buffer, and tick it for Asha. Make a **New booking** for today with Asha at the **earliest** time offered (the dashboard offers starts up to 15 minutes in the past, during working hours). Expected, once it has ended (at once, or within 15 minutes): a **Not marked yet** section on Today listing it with **Completed** and **No-show**. Click **No-show** and confirm. Expected: "Marked as a no-show"; the row disappears and Today's line counts 1 no-show.
+
+*Bookings and the drawer*
+15. Open **Bookings**. Expected: today to 30 days ahead, in start order, with From, To, Team member and Status filters in the address bar. **Load more** appears after 50.
+16. Open a future booking. Expected in the drawer: service, with whom, date and times, price, "Booked through", customer (a link to their page) with phone and email, the note, and **Cancel booking**, but no Completed or No-show (it has not started).
+17. **Cancel booking**, type a reason, confirm. Expected: a toast; the drawer shows "Cancelled ..., by you" and the reason; the time is free again in New booking.
+
+*Customers*
+18. Open **Customers**. Expected: everyone by name. Type `9876` in Search. Expected: matches by phone digits; `?q=9876` in the address bar.
+19. Open Meera. Expected: her details, her bookings newest first, **New booking** (prefilled with her) and **Edit details**. Edit her phone to another customer's number and **Save**. Expected: "Another customer already has this phone number." and **Open the customer who has this number**, which opens that customer.
+
+*Staff role*
+20. Log out, log in as `staff@example.com` and pick your business. Expected: no **Customers** in the navigation. Today and Calendar show only Asha's bookings (one column, no Team member picker). New booking asks for the customer's name and phone (no search), shows "With: Asha", and books for Asha only. Opening one of Asha's bookings shows Completed/No-show (once started) and Cancel; the customer's name is not a link. `/dashboard/customers` says customers are kept by owners and managers.
+
+*Phone layout and freshness*
+21. Device toolbar (Ctrl+Shift+M), a phone about 390px wide, as the owner. Calendar day view shows one column with a **Team member** switcher above it; switching changes the column and `staff=` in the address. The drawer rises from the bottom.
+22. Leave Today open in one tab, make a booking in another tab (or with PowerShell step 5). Expected: within 60 seconds, or as soon as you switch back to the tab, the new booking appears without reloading.
+
+**Checks** in `frontend`: `npm run lint`, `npm run typecheck`, `npm test` (expected `Tests  240 passed`), `npm run build`, and `npm run api:types` followed by `git status` (no change). In `backend`: `pytest -q` (expected `528 passed`) and `ruff check .`.
 
 ## 10. Run everything in Docker instead
 ```
@@ -402,6 +467,10 @@ git push
 | Dashboard: "Choose your country first" when adding a service | New services take the currency of the business's country; set Country in Settings first |
 | Dashboard: Save stays disabled in Weekly hours | A day has an overlap, an end before its start, or an empty time; the red messages show where. Save also waits until something changed |
 | Dashboard: "Could not switch business" | The membership was removed, or the switch limit (30 an hour) was reached; log out and in again |
+| Step 9d: `UPDATE 0` when linking the staff login | The staff member is not called exactly `Asha`, or an email is wrong; check the Team screen and the emails, then run it again |
+| Dashboard: New booking shows "No open times on this day" | The person has no hours that day, it is time off or a holiday, everything is booked, or (today) the times have passed. Try another day or "Anyone available" |
+| Dashboard: "Your login is not linked to a team member yet" | A staff login sees only its own staff member's bookings; link it (step 9d) until the invite flow exists |
+| Dashboard: calendar columns look shifted by hours | The business timezone is wrong (Settings); every time is shown in the business's zone, never the computer's |
 | Step 9c: `INSERT 0 0` from the membership command | One of the two emails is wrong, or `you@example.com` is not an owner; check the spelling and run it again |
 | `ModuleNotFoundError: app` | Run commands from the `backend` folder |
 | `ModuleNotFoundError` for fastapi, redis, jwt... | The venv is not active in this terminal; run `.venv\Scripts\Activate.ps1` |

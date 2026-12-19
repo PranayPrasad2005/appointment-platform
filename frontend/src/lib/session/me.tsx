@@ -7,7 +7,7 @@
  */
 import { createContext, useContext, type ReactNode } from "react";
 
-import type { Me, Role } from "../api/types";
+import type { Me, Role, Staff } from "../api/types";
 
 const MeContext = createContext<Me | null>(null);
 
@@ -34,4 +34,13 @@ export const MANAGER_ROLES: readonly Role[] = ["owner", "manager"];
 export function useCan(): { manage: boolean } {
   const me = useMe();
   return { manage: (MANAGER_ROLES as readonly string[]).includes(me.tenant.role) };
+}
+
+/**
+ * For a staff login: the staff member it is linked to (`staff_members.user_id`),
+ * or null when it is not linked yet. The API limits staff to that person's
+ * bookings; screens use this to preselect them and hide what they cannot do.
+ */
+export function ownStaff(me: Me, staff: Staff[] | undefined): Staff | null {
+  return staff?.find((member) => member.user_id === me.user_id) ?? null;
 }

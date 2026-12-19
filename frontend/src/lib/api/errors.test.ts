@@ -32,6 +32,14 @@ describe("apiErrorFrom", () => {
     expect(error.message).toBe("Intervals overlap on weekday 3.");
   });
 
+  it("keeps extra body fields such as existing_id in details", () => {
+    const error = apiErrorFrom(409, { detail: "a customer with this phone number already exists", code: "duplicate_phone", existing_id: "c-1" });
+    expect(error.code).toBe("duplicate_phone");
+    expect(error.detail("existing_id")).toBe("c-1");
+    expect(error.details).toEqual({ existing_id: "c-1" });
+    expect(apiErrorFrom(404, undefined).details).toEqual({});
+  });
+
   it("keeps the backend's code and message", () => {
     const error = apiErrorFrom(422, { detail: "send a currency, or set the country", code: "currency_required" });
     expect(error).toMatchObject({ status: 422, code: "currency_required", message: "Send a currency, or set the country." });

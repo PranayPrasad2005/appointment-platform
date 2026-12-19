@@ -101,6 +101,7 @@ class BookingView:
     customer_note: str | None
     start_at: datetime
     end_at: datetime
+    blocks_until: datetime
     status: str
     source: str
     price_minor: int
@@ -123,7 +124,7 @@ class Created:
 BOOKING_SELECT = """
     SELECT b.id, b.service_id, sv.name AS service_name, b.staff_id, st.name AS staff_name,
            b.customer_id, c.name AS customer_name, c.phone AS customer_phone, c.email AS customer_email,
-           b.contact_name, b.customer_note, b.start_at, b.end_at, b.status, b.source,
+           b.contact_name, b.customer_note, b.start_at, b.end_at, b.blocks_until, b.status, b.source,
            b.price_minor, b.currency, b.created_by_user_id, b.created_at,
            b.cancelled_at, b.cancelled_by, b.cancelled_by_user_id, b.cancel_reason
     FROM bookings b
@@ -497,8 +498,12 @@ def list_bookings(
     status: str | None = None,
     cursor: str | None = None,
     limit: int = 50,
+    newest_first: bool = False,
 ) -> tuple[list[BookingView], str | None]:
-    """Bookings by start time, a page at a time (keyset on (start_at, id)). Returns (items, next_cursor)."""
+    """Bookings by start time, a page at a time (keyset on (start_at, id)). Returns (items, next_cursor).
+
+    newest_first pages backwards in time (a customer's history); the cursor then means "older than".
+    """
     where, params = ["b.tenant_id = app_current_tenant()"], {"limit": limit + 1}
     if starts_from is not None:
         where.append("b.start_at >= :lo")
@@ -517,10 +522,11 @@ def list_bookings(
         params["status"] = status
     if cursor:
         after_start, after_id = _decode_cursor(cursor)
-        where.append("(b.start_at, b.id) > (:after_start, :after_id)")
+        where.append(f"(b.start_at, b.id) {'<' if newest_first else '>'} (:after_start, :after_id)")
         params.update(after_start=after_start, after_id=after_id)
+    order = "b.start_at DESC, b.id DESC" if newest_first else "b.start_at, b.id"
     rows = s.execute(
-        text(BOOKING_SELECT + f" WHERE {' AND '.join(where)} ORDER BY b.start_at, b.id LIMIT :limit"), params
+        text(BOOKING_SELECT + f" WHERE {' AND '.join(where)} ORDER BY {order} LIMIT :limit"), params
     ).all()
     items = [_view(r) for r in rows[:limit]]
     more = len(rows) > limit

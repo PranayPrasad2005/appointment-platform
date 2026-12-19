@@ -18,10 +18,11 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/cn";
+import { useCan } from "@/lib/session/me";
 
 import { useAccountActions } from "./account";
 import { icons } from "./icons";
-import { isActive, NAV, type NavItem } from "./nav";
+import { isActive, navFor, type NavItem } from "./nav";
 
 /**
  * The signed-in frame.
@@ -35,6 +36,7 @@ import { isActive, NAV, type NavItem } from "./nav";
 export function AppShell({ children }: { children: ReactNode }) {
   const pathname = usePathname();
   const account = useAccountActions();
+  const nav = navFor(useCan().manage);
 
   return (
     <div className="min-h-dvh lg:grid lg:grid-cols-[16rem_minmax(0,1fr)]">
@@ -52,8 +54,8 @@ export function AppShell({ children }: { children: ReactNode }) {
           </div>
         </div>
         <nav aria-label="Main" className="flex flex-1 flex-col gap-2 overflow-y-auto px-1.5 py-1">
-          <NavGroup label="Your day" items={NAV.filter((item) => item.group === "day")} pathname={pathname} />
-          <NavGroup label="Set up" items={NAV.filter((item) => item.group === "setup")} pathname={pathname} />
+          <NavGroup label="Your day" items={nav.filter((item) => item.group === "day")} pathname={pathname} />
+          <NavGroup label="Set up" items={nav.filter((item) => item.group === "setup")} pathname={pathname} />
         </nav>
         <div className="border-t border-rule p-1.5">
           <UserMenu account={account} />
@@ -166,8 +168,9 @@ function UserMenu({ account }: { account: Account }) {
 
 function PhoneTabBar({ pathname, account }: { pathname: string; account: Account }) {
   const [moreOpen, setMoreOpen] = useState(false);
-  const primary = NAV.filter((item) => item.primary);
-  const rest = NAV.filter((item) => !item.primary);
+  const nav = navFor(useCan().manage);
+  const primary = nav.filter((item) => item.primary);
+  const rest = nav.filter((item) => !item.primary);
   const moreActive = rest.some((item) => isActive(item, pathname));
 
   return (

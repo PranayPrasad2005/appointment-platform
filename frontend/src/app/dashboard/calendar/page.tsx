@@ -1,15 +1,16 @@
 import type { Metadata } from "next";
+import { Suspense } from "react";
 
-import { ComingSoon } from "../coming-soon";
+import { LoadingBlock } from "@/components/ui/skeleton";
+
+import { CalendarScreen } from "./calendar-screen";
 
 export const metadata: Metadata = { title: "Calendar" };
 
 export default function CalendarPage() {
   return (
-    <ComingSoon
-      title="Calendar"
-      description="Your team's week at a glance, by staff member."
-      next="Bookings will show here by day and week, with time off and holidays shaded. Until then, set up your services and team so customers can book."
-    />
+    <Suspense fallback={<LoadingBlock label="Loading the calendar" />}>
+      <CalendarScreen />
+    </Suspense>
   );
 }

@@ -427,3 +427,78 @@ The form sends `price_minor` and no `currency`, so the API applies the business'
 5. What three things happen to the old session when the user switches business, and where is each done?
 
 Answers: 1) 10:00 am (04:30 UTC + 5:30): `formatTime` passes the business's `timeZone` to `Intl.DateTimeFormat`, so the laptop's zone never enters. 2) Floating point: `Number("19.99") * 100` is not exactly 1999. Rounding hides that case, but parsing the digits is exact for every input and also rejects too many decimals instead of silently rounding them. 3) The route's `manager` dependency (`require_role("owner", "manager")`) answers 403; the UI's `useCan()` only decides what to show. 4) With a resolver, react-hook-form updates errors only for the field that changed, so the other interval of the overlap would show no message; validating the whole `days` array marks both. 5) The server revokes its refresh token (`switch_tenant` in `auth/routes.py`); the tab clears its whole query cache and stores the new token (`adopt()` in `controller.ts`); the other tabs are told through the `session-changed` broadcast and reload their session.
+
+# How Phase 3b step 2b works (daily work screens)
+
+## The idea in one paragraph
+The dashboard now does the day's work. **Today** shows the business day's bookings by team member, the next one highlighted, and finished bookings nobody has marked yet. The **Calendar** draws a day (one column per person) or a week (one person) on a CSS grid, with every booking at its real time, also on the days the clocks change. **Bookings** lists and filters everything, and a **drawer** shows one booking with its actions. **New booking** takes a walk-in or a phone call with open times from the availability endpoint, and cannot book twice on a flaky connection. **Customers** finds, edits and shows the history of the people who book. Screens refresh every minute and when the window regains focus. Staff see only their own bookings, and only the actions they may take.
+
+## What changed on the backend, and why
+| Change | Why | Safety |
+| --- | --- | --- |
+| `blocks_until` on every booking response | The calendar draws the buffer after each booking; until now the API returned only `end_at` | Read-only: the column already existed and is what the no-overlap constraint uses |
+| `order=asc\|desc` on `GET /bookings` | A customer's history should start with the latest visit; ascending paging would show their first-ever visit first and bury recent ones behind pages | Default stays `asc`, so existing callers are unchanged. With `desc` the cursor means "older than" (`(start_at, id) < cursor`). The staff restriction runs before it, as before |
+
+Everything else the screens needed already existed: `GET /bookings?customer_id=`, `/availability`, cancel and status, `/customers`, `/staff` (its `user_id` tells a staff login which person they are), hours and time off. Tests: `test_newest_first_order_pages_backwards`, `test_newest_first_still_limits_staff_to_their_own`, `test_blocks_until_includes_the_buffer`.
+
+## Files and what each one does
+| File | What it does | Why |
+| --- | --- | --- |
+| `src/lib/format/zoned.ts` | Wall-clock time in the business's zone to a real instant, with no date library; `dayBounds` (local midnight to the next, 23/24/25 hours); `hourMarks`; ISO weekdays | Working hours and time off are wall-clock values, bookings are instants; the calendar needs both as minutes since local midnight. Same rules as the backend's `local_to_utc` |
+| `src/lib/calendar/layout.ts` | Pure maths: bookings to top/height/buffer and side-by-side lanes; working hours and time off to shaded spans; the now-line; where to scroll; which staff to show | Tested on London's 23- and 25-hour days and in Kolkata, with the device set to Los Angeles |
+| `src/lib/calendar/url-state.ts` | Parse and build the query strings of the calendar, bookings list, customers and new-booking prefills | A reload, the back button or a shared link shows the same view. Bad values fall back to defaults; the URL is user input |
+| `src/lib/booking/submit.ts` | `BookingSubmitter`: one Idempotency-Key per submission, busy retries | See "Booking safely" below |
+| `src/lib/booking/rules.ts` | `canCancel`, `canMark`, `needsMarking`, `inProgress`, labels | The UI shows only what the API would accept |
+| `src/lib/api/hooks/bookings.ts`, `customers.ts` | Queries and mutations; `fetchAllBookings` follows the cursor for a day or a week | Keys start with `tenantKey(...)`; invalidation by prefix |
+| `src/lib/use-search-state.ts`, `use-now.ts` | Change parts of the query string with `router.replace`; a clock that ticks every 30 s | The now-line moves, and Completed appears once a booking starts, without a reload |
+| `src/components/ui/drawer.tsx`, `segmented.tsx`, `textarea.tsx` | Side sheet (bottom sheet on phones), Day/Week radio group, multi-line input | Built once with every state, shown in `/styleguide` |
+| `src/components/booking/*` | `BookingDrawer`, `StatusActions` (Completed, No-show), `CancelBooking`, `StatusBadge` | One drawer and one set of actions for Today, the calendar, the list and a customer's history |
+| `src/app/dashboard/today.tsx` | Agenda by staff, counts, next booking, "Not marked yet", setup checklist until done | |
+| `src/app/dashboard/calendar/*` | The grid (`calendar-screen.tsx`) and one day column (`day-column.tsx`) | |
+| `src/app/dashboard/bookings/*`, `bookings/new/*` | The list with filters, and the new-booking form (`booking-form.ts` holds its zod schema and body builder) | |
+| `src/app/dashboard/customers/*` | Search, add, edit, history | |
+| `src/components/shell/nav.ts` | `managersOnly` hides Customers from staff | The API refuses staff anyway (403) |
+| `src/test/navigation.ts`, `booking-fixtures.ts` | A `next/navigation` stand-in with a real address; bookings and staff for tests | Screens are tested with their URL state |
+
+## How the main flows work
+**Drawing a day.**
+1. `dayBounds(date, tz)` finds local midnight and the next local midnight as instants. In London on 29 March 2026 they are 23 hours apart; on 25 October, 25.
+2. A column is that many minutes tall (1.2 px per minute: an hour is 72 px, nine grid steps).
+3. A booking's top is `(start - midnight)` in real minutes, its height `(end - start)`, its buffer `(blocks_until - end)`. So 03:00 sits 120 minutes down on the spring day and 240 on the autumn day.
+4. Working hours are converted per date (`wallToInstant`): a time the clock skips moves forward past the gap, and a repeated time is the first occurrence for a start and the second for an end. The shading is the complement of the working spans; time off is clipped to the day.
+5. The gutter labels a normal day. In the week view a clock-change column labels its own hours (01:00 twice in October), because its rows no longer line up with the gutter.
+6. Bookings fetched start one day early, so one running past midnight still shows on the next day, clipped.
+
+**Who gets a column.** Every active member, plus inactive ones with bookings in view (`visibleStaff`), marked **Inactive**. Otherwise a booking would vanish the day its staff member is deactivated, although the customer is still coming. The same rule feeds Today's groups and the staff filters. Staff logins get only their own column.
+
+**Booking safely (new booking).**
+1. On Book, an owner or manager adding a new customer first creates them (`POST /customers`). A `409 duplicate_phone` carries `existing_id` (`ApiError.detail("existing_id")`), and the form offers "Use <name>" instead of a duplicate. Once created, the form switches to that customer, so a retry does not create them again.
+2. `BookingSubmitter.submit` sends `POST /bookings` with an `Idempotency-Key`. The key is kept until the booking succeeds or the body changes, so pressing Book again after a network error replays the original booking instead of making a second one.
+3. `503 try_again` (three database deadlocks in a row) waits for `Retry-After` and retries with the same key, up to three times, showing "busy, trying again".
+4. `409 slot_taken` / `slot_unavailable`: the chosen time is cleared, the slots are refetched, a note explains, and everything else stays. Picking another time changes the body, so the next press gets a new key.
+5. Success invalidates every booking and availability query and opens the booking on the calendar.
+Staff cannot read or create customers, so their form sends the name and phone in the booking; the API matches the phone to an existing customer.
+
+**Freshness and invalidation.** Today, the calendar, the list and an open drawer refetch every 60 seconds and on window focus (`LIVE` in `hooks/bookings.ts`), because bookings also arrive from the public page. Mutations invalidate by prefix:
+- booking created, cancelled or marked: `tenantKey(id, "bookings")` and `tenantKey(id, "availability")` (a cancel frees a slot);
+- customer added or edited: `customers` and `bookings` (bookings show the customer's name and phone).
+
+**Not marked yet.** Today also loads confirmed bookings from the last 7 days and lists those whose end has passed. Completed and No-show are final on the server, so each asks first, in the drawer and in this list alike (`StatusActions`).
+
+**Staff role.** The server already limits staff to their own bookings (404 for others) and refuses customer endpoints (403). The UI follows: one calendar column, no team filter, no Customers page or link, the booking form fixed to themselves. They keep Cancel, Completed and No-show on their own bookings, because the API allows them. An unlinked staff login gets a note to ask for linking, not an empty screen.
+
+## Decisions to remember
+- **No calendar library.** The layout is about 200 lines of pure, tested functions; a library would bring its own idea of time zones (usually the device's) and of what a day is.
+- **One hours request per person.** The day view loads each column's hours separately (`useHoursFor`, cached per person, the same key as the Team screen). Fine for small teams; an aggregate `GET /staff/hours` is the first thing to add if teams grow.
+- **Polling, not push, for now.** design.md asks for server-sent events; a 60-second refetch plus refetch on focus is the stepping stone. Phase 4's events can replace the interval without changing the screens.
+- **The drawer's state is in the URL** (`?booking=<id>`), so the back button and a reload behave, and a link to a booking can be shared within the team.
+- **Customer history comes from `GET /bookings?customer_id=&order=desc`**, not a new endpoint: one listing rule for every screen.
+
+## Check yourself
+1. A London business has a booking at 03:00 on 25 October 2026. How far down the column is it, and why is that not 180 minutes?
+2. Ben is deactivated but has a booking tomorrow. What does tomorrow's calendar show, and why?
+3. The network drops while "Book" is pending. The receptionist presses Book again. Why is there still only one booking?
+4. Two receptionists book the same slot. What does the second one see, and what stays in the form?
+5. Why is the Customers item hidden from staff if the API refuses them anyway?
+
+Answers: 1) 240 real minutes: the clocks go back at 02:00, so 01:00–02:00 happens twice and four real hours pass between midnight and 03:00. Columns measure real time. 2) A Ben column with an **Inactive** badge holding that booking: `visibleStaff` keeps inactive members who have bookings in view, so no booking disappears. 3) `BookingSubmitter` reuses the same `Idempotency-Key` for an unchanged body; the API stored the key with the first booking and returns that booking (`Idempotent-Replayed: true`). 4) "Someone else booked that time", the time buttons refreshed without that time; the customer, service, person, date and note stay. 5) Courtesy: a link that always fails is confusing. The protection is the API's `manager` dependency (403).

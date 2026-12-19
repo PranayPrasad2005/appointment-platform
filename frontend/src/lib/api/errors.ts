@@ -8,6 +8,9 @@
  * - `rate_limited`: 429; `retryAfterSeconds` from the Retry-After header
  * - `network_error`: the request never got an answer
  * - `http_<status>`: anything else
+ *
+ * `details` holds any other fields of the body, e.g. `existing_id` with
+ * `duplicate_phone`, so a screen can link to the customer who has that phone.
  */
 export type FieldErrors = Record<string, string>;
 
@@ -18,6 +21,7 @@ export interface ApiErrorInit {
   fieldErrors?: FieldErrors;
   formError?: string | undefined;
   retryAfterSeconds?: number | undefined;
+  details?: Record<string, unknown>;
 }
 
 export class ApiError extends Error {
@@ -27,6 +31,7 @@ export class ApiError extends Error {
   readonly fieldErrors: FieldErrors;
   readonly formError: string | undefined;
   readonly retryAfterSeconds: number | undefined;
+  readonly details: Record<string, unknown>;
 
   constructor(init: ApiErrorInit) {
     super(init.message);
@@ -35,6 +40,13 @@ export class ApiError extends Error {
     this.fieldErrors = init.fieldErrors ?? {};
     this.formError = init.formError;
     this.retryAfterSeconds = init.retryAfterSeconds;
+    this.details = init.details ?? {};
+  }
+
+  /** A string field of the body other than detail and code, e.g. `existing_id`. */
+  detail(name: string): string | undefined {
+    const value = this.details[name];
+    return typeof value === "string" ? value : undefined;
   }
 }
 
@@ -94,6 +106,9 @@ export function apiErrorFrom(status: number, body: unknown, headers?: Headers): 
   const detail = isRecord(body) ? body.detail : undefined;
   const backendCode = isRecord(body) && typeof body.code === "string" ? body.code : undefined;
   const seconds = retryAfter(headers);
+  const details = isRecord(body)
+    ? Object.fromEntries(Object.entries(body).filter(([key]) => key !== "detail" && key !== "code"))
+    : {};
 
   if (status === 422 && Array.isArray(detail) && detail.every(isValidationItem)) {
     const { fieldErrors, formError } = validationErrors(detail);
@@ -124,6 +139,7 @@ export function apiErrorFrom(status: number, body: unknown, headers?: Headers): 
       code: backendCode ?? `http_${status}`,
       message: backendCode && text ? text : SERVER_TROUBLE,
       retryAfterSeconds: seconds,
+      details,
     });
   }
   return new ApiError({
@@ -131,6 +147,7 @@ export function apiErrorFrom(status: number, body: unknown, headers?: Headers): 
     code: backendCode ?? `http_${status}`,
     message: text ?? UNEXPECTED,
     retryAfterSeconds: seconds,
+    details,
   });
 }
 

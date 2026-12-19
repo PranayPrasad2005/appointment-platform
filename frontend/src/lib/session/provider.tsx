@@ -89,6 +89,7 @@ const serverController: SessionController = {
   restore: browserOnly,
   login: browserOnly,
   selectTenant: browserOnly,
+  switchTenant: browserOnly,
   logout: browserOnly,
   reloadMe: browserOnly,
   dispose: () => {},

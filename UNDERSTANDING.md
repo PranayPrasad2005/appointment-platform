@@ -328,3 +328,102 @@ Answers: 1) The `bookings_no_overlap` exclusion constraint: the second insert wa
 5. Why is the reset token in the fragment and not the query string?
 
 Answers: 1) Any script running in the page (an XSS) can read localStorage and send the token elsewhere; memory dies with the tab. The HttpOnly refresh cookie, which script cannot read, gets a new token from `/auth/refresh`. 2) One: the refresher is single flight. Each refresh rotates the cookie, and parallel rotations of the same cookie would look like token theft to the backend. 3) The `session-changed` broadcast makes tab one clear its cache and load the new session. Even without it, its next refresh returns a session for B, and the controller clears the cache when the tenant changes. 4) The nonce must be unknown to attackers, so it is new for every response; a page built once in advance would carry the same nonce for everyone. 5) Browsers never send the fragment to a server, so it stays out of access logs, proxies, analytics and Referer headers.
+
+# How Phase 3b step 2a works (dashboard setup screens)
+
+## The idea in one paragraph
+Signed in, an owner now sees the Hourloom **app shell** (a sidebar on a desk, a bottom tab bar on a phone) and can set the business up without the API docs. **Settings** decides when customers may book, **Services** what they can book and at what price, and **Team** who they book, with weekly hours, time off and business holidays. Every date is shown in the **business's** timezone and every price comes from paise. Staff see the same screens read-only. The backend gained three small read and session endpoints these screens needed, and nothing in the database changed.
+
+## What changed on the backend, and why
+| Endpoint | Why it was needed | How it stays safe |
+| --- | --- | --- |
+| `GET /auth/tenants` | The business switcher needs the user's businesses; until now only the login response had them | Reuses `service.user_tenants()` (the existing `auth_user_tenants()`), so it returns only the caller's own memberships |
+| `POST /auth/switch-tenant {tenant_id}` | The refresh cookie belongs to one business, and `select-tenant` needs a selection token that only login hands out | Needs a valid access token (a cookie alone cannot trigger it from another site), re-checks the membership now (403 otherwise), revokes this session's refresh token, then issues tokens and a cookie for the chosen business. Rate limited per user (`SWITCH_TENANT_PER_USER`, 30 an hour) |
+| `GET /booking-settings/options` | The settings form must offer only values the API accepts, and the service form needs the business's default currency | `booking/options.py`: timezones from tzdata's `zone.tab` (current names such as `Asia/Kolkata`, without old aliases such as `Asia/Calcutta`), countries from `phonenumbers`, each with its currency from `currencies.py`. Browsers have their own timezone lists, which differ (Chrome offers `Asia/Calcutta`, not `Asia/Kolkata`) |
+
+Tests: `tests/test_switch_tenant.py` covers a switch, a refused switch, a removed membership, a missing token, the old refresh token dying and the rate limit. `test_booking_setup_api.py` checks that every offered value passes `BookingSettingsPatch`.
+
+## Files and what each one does
+| File | What it does | Why |
+| --- | --- | --- |
+| `src/app/(auth)/layout.tsx` | The sign-in sheet keeps a 32px ruled rhythm; the indigo thread is drawn inside the text block | Fixes step 1's bug: the thread sat at a fixed height while the text moved with the window, so it crossed the headline. Now it moves with the text, and baselines sit on the rules |
+| `src/app/dashboard/layout.tsx`, `dashboard-frame.tsx` | `RequireSession`, then `MeProvider` (keyed by business), then `AppShell` around every dashboard page | One guard for all pages. The key remounts every screen after a business switch, so no half-filled form carries over |
+| `src/components/shell/*` | Sidebar, phone top bar, bottom tab bar with a "More" sheet, user menu (`account.tsx`: switch, log out), navigation list (`nav.ts`) | Owners check their day on the phone, so the main destinations sit in the thumb's reach |
+| `src/lib/session/me.tsx` | `useMe()` (the session inside the dashboard), `useCan()` (`manage` for owner and manager), `roleNames` | Screens decide what to show without each handling "signed out" |
+| `src/lib/session/controller.ts` | New `switchTenant(id)`: calls the endpoint, then the existing `adopt()` | A switch is a new session like a login: new token, cleared cache, broadcast to the other tabs, fresh `/auth/me` |
+| `src/lib/api/hooks/*` | TanStack Query hooks per resource: settings and options, services, staff (hours, upcoming bookings), exceptions, tenants | Keys all start with `tenantKey(me.tenant.id, ...)`; each mutation invalidates exactly what it changes (below) |
+| `src/lib/format/datetime.ts` | Dates and times through `Intl` with the business's `timeZone`; `formatWall*` for wall-clock values; `describeWallRange` for time off | The device's zone is never used (see below) |
+| `src/lib/format/money.ts` | `formatMoney` (en-IN, `₹1,23,456.50`), `toMinor`/`fromMinor` by string digits, `currencySymbol`, `isAmount` | No floating-point error (see below) |
+| `src/lib/format/units.ts` | Minutes to and from hours and days (`1440` → 1 day) | The settings form never shows raw minutes (the Phase 3a decision) |
+| `src/lib/format/places.ts` | Country names (`Intl.DisplayNames`), UTC offsets, options for the pickers | Codes from the API, names from the browser |
+| `src/lib/hours/week.ts`, `app/dashboard/team/hours-form.ts` | The week as 7 days of intervals; `dayProblems` finds overlaps and reversed intervals; conversion to the API's sorted list and back | The same rules as the API's `WeekIn`, run while typing |
+| `src/lib/forms/server-errors.ts` | `codeToField` can target several fields (or give each its own message); `fieldMap` maps API names to form names | `empty_booking_window` must mark both lead time and horizon; `min_lead_minutes` is the form's `leadValue` |
+| `src/app/dashboard/settings/*` | `settings-form.ts` (zod schema, `toForm`, `toPatch`, error maps) and the screen | Rules tested apart from the page |
+| `src/app/dashboard/services/*` | `service-form.ts` and the screen: list, dialog form, presets, deactivate | |
+| `src/app/dashboard/team/*` | Team list and holidays, staff detail (services, hours, time off, deactivate), `hours-editor.tsx`, `time-off.tsx` | |
+| `src/components/ui/*` (new) | Switch, Checkbox and CheckboxGroup, Combobox, DropdownMenu, ConfirmDialog, Badge, Skeleton and LoadingBlock, EmptyState and ErrorState, PageHeader and Section, InputGroup, Presets | Built once with every state, shown in `/styleguide` |
+| `src/test/render-dashboard.tsx` | Renders a screen as a signed-in owner or staff member, with `fetch` stubbed by a table of routes | Screens are tested through the real API client, down to the request bodies |
+
+## How the main flows work
+**Saving settings.**
+1. The form loads `/booking-settings` and shows minutes in hours and days (`toForm`). A stored value that is not a whole hour stays in minutes rather than being rounded.
+2. On Save, zod checks each field and the two combination rules: lead time shorter than the horizon, and cutoff no longer than the horizon. The messages appear on the fields concerned, and nothing is sent.
+3. `toPatch` compares with the stored values and sends only what changed, in minutes. If the timezone changed, a dialog first explains what moves.
+4. The API checks the combinations again, against stored values too (another tab may have changed the horizon). A `422 empty_booking_window` or `cancel_cutoff_beyond_horizon` goes through `applyServerErrors` onto the same fields.
+5. On success the response replaces the cached settings (`setQueryData`) and resets the form.
+
+**Switching business.**
+1. The user menu (or the phone's More sheet) calls `router.push("/dashboard")` first. A page such as `/dashboard/team/<id>` names something of this business, and would refetch (and 404) in the next.
+2. `controller.switchTenant(id)` calls `POST /auth/switch-tenant`.
+3. `adopt()` clears the whole query cache, stores the new access token, broadcasts `session-changed` (other tabs reload their session) and loads `/auth/me`.
+4. `MeProvider` is keyed by business, so every screen remounts with empty local state.
+
+**Editing hours.**
+1. The form holds 7 days, each a field array of `{start, end}`.
+2. The zod schema reports overlaps and reversed intervals on the fields concerned.
+3. With a resolver, react-hook-form only updates the errors of the field you changed. An overlap involves two intervals, so the editor re-validates the whole week (`trigger("days")`) on every change. Both intervals then show the message, and Save stays disabled until the week is valid.
+4. On save, the intervals are sorted the way the API expects. A server error on `intervals.3.end_time` is mapped back to the form row it came from.
+
+**What each change refreshes** (mutations invalidate by key prefix):
+- **Services:** the services list and staff, because staff carry `service_ids`.
+- **Staff edits:** the staff list and that person's detail.
+- **Hours:** the saved response is written straight into that person's hours.
+- **Time off:** every exceptions list, because a holiday shows on every staff page.
+- **Settings:** the settings entry.
+
+## Why the business's timezone, never the browser's
+A salon in Mumbai has one clock: its own. The owner may check bookings from a phone set to Dubai time while travelling, and a manager's laptop may be set to UTC. If the app used the device's zone, a 10:00 appointment would show as 08:30 on one device and 04:30 on another. Every function in `format/datetime.ts` therefore takes the business's `timezone` from `/booking-settings` and passes it to `Intl.DateTimeFormat`.
+
+Working hours and time off are stored as wall-clock times ("09:00"). They are shown exactly as written, never converted. The Vitest setup sets `TZ=America/Los_Angeles` for every test, so any function that leaked the device's zone would give a visibly wrong answer. The tests cover Kolkata, a late UTC instant that is already the next day in India, and both 2026 London clock changes.
+
+## Why money uses string arithmetic
+`19.99 * 100` is `1998.9999999999998` in JavaScript, so `Math.floor` would store ₹19.98 and `Math.round` only hides the problem. `toMinor("19.99", "INR")` joins the digits instead: `"19" + "99"` → `1999`. The number of minor digits comes from `Intl` per currency (INR 2, JPY 0, KWD 3).
+
+The form sends `price_minor` and no `currency`, so the API applies the business's default (Phase 3a). The form shows that currency's symbol from the options endpoint, and asks for a country first if there is none.
+
+## Role-aware screens, server-side enforcement
+`useCan().manage` is true for owners and managers. For staff, the screens hide Add, Edit, Deactivate and Save, disable the inputs and say "View only". This is a courtesy, not the protection: every write endpoint still requires owner or manager (`manager` dependency in `setup_routes.py`) and answers 403. A crafted request from a staff login fails on the server whatever the page shows.
+
+## Decisions to remember
+- **Planned next step: invite flow and members list.**
+  - An owner invites someone by email with a role (manager or staff).
+  - The invite email carries a token in the URL fragment, like verification.
+  - Accepting it (and setting a password for a new account) creates the membership with that role.
+  - An owner or manager links that login to a staff member (`staff_members.user_id`, picked from a members list, through a new owner/manager-only `GET /members`), so the staff login sees its own bookings.
+  - An owner removes a member, which ends their sessions in that business at once: `current_user` re-checks the membership on every request, and refresh tokens are tied to the membership.
+
+  Until then, the Team screen only shows whether a staff member has a login. **The staff-role UI cannot be tested end to end without SQL**: SETUP step 9c adds a staff membership by hand.
+- **Deactivating a staff member is allowed even with upcoming bookings.** Someone leaving at short notice must come off online booking at once. The dialog counts their confirmed upcoming bookings (up to 100, "more than" beyond) and tells the owner to reassign or cancel them first. Deactivation itself cancels nothing.
+- **A timezone change asks first.** Bookings are instants, so they keep their moment and show at a new clock time. Hours are wall-clock, so 09:00–17:00 stays 09:00–17:00, now in the new zone, and the open slots move. The dialog shows a real example in both zones.
+- **Timezone list from the server, names from the browser.** Codes and the zone-per-country lists come from `/booking-settings/options`, cached for the session. `Intl` only supplies display names and offsets. A tenant that stored an old alias (`Asia/Calcutta`) still sees it, because the picker adds the current value if it is missing.
+- **`cn()` does not merge Tailwind classes.** Passing `px-1` to a Button that already has `px-2` leaves both, and the stylesheet order decides. Components take layout classes from outside (`shrink-0`, widths on a wrapper), never conflicting ones.
+- **The Combobox ranks matches.** Typing `indi` puts India (starts with the text) before British Indian Ocean Territory (a word starts with it).
+
+## Check yourself
+1. A manager's laptop is set to UTC and the business is in Asia/Kolkata. A booking is stored as `2026-12-21T04:30:00Z`. What time does the dashboard show, and which function makes sure of it?
+2. Why does `toMinor` not simply compute `Math.round(Number(text) * 100)`?
+3. A staff login sends `PATCH /services/<id>` by hand. What stops it, given the page hid the button?
+4. Two Monday intervals overlap. Why does the editor call `trigger("days")` on every change instead of relying on react-hook-form's field validation?
+5. What three things happen to the old session when the user switches business, and where is each done?
+
+Answers: 1) 10:00 am (04:30 UTC + 5:30): `formatTime` passes the business's `timeZone` to `Intl.DateTimeFormat`, so the laptop's zone never enters. 2) Floating point: `Number("19.99") * 100` is not exactly 1999. Rounding hides that case, but parsing the digits is exact for every input and also rejects too many decimals instead of silently rounding them. 3) The route's `manager` dependency (`require_role("owner", "manager")`) answers 403; the UI's `useCan()` only decides what to show. 4) With a resolver, react-hook-form updates errors only for the field that changed, so the other interval of the overlap would show no message; validating the whole `days` array marks both. 5) The server revokes its refresh token (`switch_tenant` in `auth/routes.py`); the tab clears its whole query cache and stores the new token (`adopt()` in `controller.ts`); the other tabs are told through the `session-changed` broadcast and reload their session.

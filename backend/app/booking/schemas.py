@@ -52,6 +52,19 @@ class BookingSettingsOut(BaseModel):
     public_booking_enabled: bool
 
 
+class CountryOption(BaseModel):
+    code: str = Field(description="Two-letter region code accepted as country_code")
+    currency: str | None = Field(description="Default currency for new services in this country")
+    timezones: list[str] = Field(description="Current IANA timezones used in this country")
+
+
+class BookingOptionsOut(BaseModel):
+    """Values the settings form offers; they all pass the PATCH validation."""
+
+    timezones: list[str]
+    countries: list[CountryOption]
+
+
 # The defaults of a new tenant (migration 0007). They are also the /docs example, so
 # "Try it out" sends harmless values instead of samples Swagger UI makes up from each
 # field's range (such as cancel_cutoff_minutes 43200).

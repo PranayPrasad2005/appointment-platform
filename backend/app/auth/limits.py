@@ -32,3 +32,7 @@ VERIFY_RESEND_PER_USER = Limit("verify:resend:user", max=3, window=3600)
 # Password recovery (step 9).
 RECOVERY_PER_IP = Limit("recovery:ip", max=5, window=3600)
 RECOVERY_PER_EMAIL = Limit("recovery:email", max=3, window=3600)
+
+# Switching business while signed in: per user. Each switch writes a refresh
+# token, so a runaway client must not be able to write them without limit.
+SWITCH_TENANT_PER_USER = Limit("switch-tenant:user", max=30, window=3600)

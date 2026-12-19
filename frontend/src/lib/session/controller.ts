@@ -11,6 +11,9 @@
  *   new data loads. Cached rows are never shown under the wrong business.
  * - Logout clears the token and cache, then tells the other tabs, which do
  *   the same and go to /login.
+ * - Switching business while signed in (switchTenant) is a new session too:
+ *   the server revokes the old refresh token and issues one for the chosen
+ *   business, and the cache is cleared exactly as after a login.
  * - The selection token for "choose business" stays in memory only; a reload
  *   loses it and the user logs in again.
  */
@@ -45,6 +48,8 @@ export interface SessionController {
   restore(): Promise<void>;
   login(email: string, password: string): Promise<LoginResult>;
   selectTenant(tenantId: string): Promise<void>;
+  /** While signed in: move this session to another of the user's businesses. */
+  switchTenant(tenantId: string): Promise<void>;
   logout(): Promise<void>;
   /** Re-reads /auth/me, e.g. after the email address was verified. */
   reloadMe(): Promise<void>;
@@ -160,6 +165,11 @@ export function createSessionController(deps: SessionControllerDeps): SessionCon
         api.POST("/auth/select-tenant", { body: { selection_token: state.selectionToken, tenant_id: tenantId } }),
       );
       await adopt(session);
+    },
+    async switchTenant(tenantId) {
+      if (state.status !== "signed-in") throw new Error("not signed in");
+      const session = await unwrap(api.POST("/auth/switch-tenant", { body: { tenant_id: tenantId } }));
+      await adopt(session); // new token, empty cache, broadcast to the other tabs, fresh /auth/me
     },
     async logout() {
       try {

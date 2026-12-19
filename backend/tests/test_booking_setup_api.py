@@ -435,3 +435,32 @@ def test_other_tenants_rows_do_not_exist_for_you(api, owner, member):
         assert (body["items"] if isinstance(body, dict) else body) == [], path
     # The victim's data is untouched.
     assert api.get(f"/services/{their_service['id']}", headers=victim.headers).json()["active"] is True
+
+
+# --- settings options --------------------------------------------------------------
+
+def test_settings_options_lists_current_timezones_and_currencies(api, member):
+    staff = member("staff")  # every member may read them
+    r = api.get("/booking-settings/options", headers=staff.headers)
+    assert r.status_code == 200
+    body = r.json()
+    assert {"Asia/Kolkata", "Europe/London", "UTC"} <= set(body["timezones"])
+    assert "Asia/Calcutta" not in body["timezones"]  # an old alias: still accepted, not offered
+    countries = {c["code"]: c for c in body["countries"]}
+    assert countries["IN"]["currency"] == "INR"
+    assert countries["IN"]["timezones"] == ["Asia/Kolkata"]
+    assert countries["GB"]["currency"] == "GBP"
+
+
+def test_every_offered_value_passes_the_settings_patch(api, owner):
+    body = api.get("/booking-settings/options", headers=owner.headers).json()
+    from app.booking.schemas import BookingSettingsPatch
+
+    for zone in body["timezones"]:
+        BookingSettingsPatch(timezone=zone)
+    for country in body["countries"]:
+        BookingSettingsPatch(country_code=country["code"])
+
+
+def test_settings_options_needs_login(api):
+    assert api.get("/booking-settings/options").status_code == 401

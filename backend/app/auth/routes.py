@@ -33,6 +33,7 @@ from .schemas import (
     SessionOut,
     SignupIn,
     SignupOut,
+    SwitchTenantIn,
     TenantChoiceOut,
     TenantOut,
     VerifyEmailIn,
@@ -163,6 +164,38 @@ def me(user: CurrentUser = Depends(current_user)) -> MeOut:
         email_verified=row.verified,
         tenant=MeTenantOut(id=user.tenant_id, name=row.name, role=user.role, slug=row.slug),
     )
+
+
+@router.get("/tenants")
+def my_tenants(user: CurrentUser = Depends(current_user)) -> list[TenantOut]:
+    """The businesses the signed-in user belongs to, for the dashboard's business switcher."""
+    return service.user_tenants(user.user_id)
+
+
+@router.post(
+    "/switch-tenant",
+    responses={403: {"description": "Not a member of that tenant"}},
+)
+def switch_tenant(
+    body: SwitchTenantIn,
+    response: Response,
+    user: CurrentUser = Depends(current_user),
+    refresh_token: str | None = Cookie(default=None),
+) -> SessionOut:
+    """Move this signed-in session to another of the user's businesses.
+
+    Needs a valid access token (so another site cannot trigger it with the
+    cookie alone). The membership is checked again now; then this session's
+    refresh token is revoked and a new one is issued for the chosen tenant, so
+    the old business's session ends here.
+    """
+    ratelimit.hit(limits.SWITCH_TENANT_PER_USER, str(user.user_id))
+    tenant = next((t for t in service.user_tenants(user.user_id) if t.id == body.tenant_id), None)
+    if tenant is None:
+        raise HTTPException(status.HTTP_403_FORBIDDEN, detail="not a member of that tenant")
+    if refresh_token:
+        service.revoke_refresh_token(refresh_token)
+    return _start_session(response, user.user_id, tenant)
 
 
 @router.post(

@@ -61,6 +61,40 @@ describe("session controller", () => {
     expect(state.status === "signed-in" && state.me.tenant.id).toBe(tenants.B.id);
   });
 
+  it("switchTenant moves a signed-in session to another business, clears the cache and tells other tabs", async () => {
+    const server = fakeServer();
+    const name = uniqueChannel();
+    const here = tab(server, name);
+    const other = tab(server, name);
+    await signInTo(here, "A");
+    await other.controller.restore();
+    here.queryClient.setQueryData(["tenant", tenants.A.id, "services"], ["Haircut"]);
+    other.queryClient.setQueryData(["tenant", tenants.A.id, "services"], ["Haircut"]);
+
+    await here.controller.switchTenant(tenants.B.id);
+
+    expect(server.calls).toContain("POST /auth/switch-tenant");
+    expect(here.store.get()?.tenantId).toBe(tenants.B.id);
+    expect(here.queryClient.getQueryCache().getAll()).toHaveLength(0);
+    const state = here.controller.getState();
+    expect(state.status === "signed-in" && state.me.tenant.id).toBe(tenants.B.id);
+    await vi.waitFor(() => {
+      const otherState = other.controller.getState();
+      expect(otherState.status === "signed-in" && otherState.me.tenant.id).toBe(tenants.B.id);
+    });
+    expect(other.queryClient.getQueryData(["tenant", tenants.A.id, "services"])).toBeUndefined();
+  });
+
+  it("a refused switch keeps the current session and cache", async () => {
+    const t = tab(fakeServer(), uniqueChannel());
+    await signInTo(t, "A");
+    t.queryClient.setQueryData(["tenant", tenants.A.id, "services"], ["Haircut"]);
+    await expect(t.controller.switchTenant("cccccccc-0000-4000-8000-000000000003")).rejects.toMatchObject({ status: 403 });
+    const state = t.controller.getState();
+    expect(state.status === "signed-in" && state.me.tenant.id).toBe(tenants.A.id);
+    expect(t.queryClient.getQueryData(["tenant", tenants.A.id, "services"])).toEqual(["Haircut"]);
+  });
+
   it("clears the cache when a refresh comes back for another business (another tab switched)", async () => {
     const server = fakeServer();
     const t = tab(server, uniqueChannel());

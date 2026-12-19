@@ -11,8 +11,10 @@ from fastapi import APIRouter, Depends, Query, Response, status
 
 from ..auth.deps import CurrentUser, current_user
 from . import catalog
+from .options import booking_options
 from .deps import manager, session_for
 from .schemas import (
+    BookingOptionsOut,
     BookingSettingsOut,
     BookingSettingsPatch,
     ExceptionIn,
@@ -37,6 +39,12 @@ router = APIRouter(tags=["booking setup"])
 def get_settings(user: CurrentUser = Depends(current_user)) -> BookingSettingsOut:
     with session_for(user) as s:
         return catalog.get_settings(s)
+
+
+@router.get("/booking-settings/options")
+def get_settings_options(user: CurrentUser = Depends(current_user)) -> BookingOptionsOut:
+    """Timezones, countries and each country's default currency, for the settings and service forms."""
+    return BookingOptionsOut(**booking_options())
 
 
 @router.patch("/booking-settings")

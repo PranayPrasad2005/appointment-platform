@@ -3,12 +3,22 @@
 import { useState, type ReactNode } from "react";
 
 import { Wordmark } from "@/components/brand/wordmark";
+import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
+import { Checkbox, CheckboxGroup } from "@/components/ui/checkbox";
+import { Combobox } from "@/components/ui/combobox";
+import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Dialog, DialogClose, DialogContent, DialogTrigger } from "@/components/ui/dialog";
 import { FormField } from "@/components/ui/form-field";
 import { Input } from "@/components/ui/input";
 import { Notice } from "@/components/ui/notice";
 import { Select } from "@/components/ui/select";
+import { EmptyState, ErrorState } from "@/components/ui/empty-state";
+import { InputGroup } from "@/components/ui/input-group";
+import { PageHeader } from "@/components/ui/page-header";
+import { Presets } from "@/components/ui/presets";
+import { LoadingBlock } from "@/components/ui/skeleton";
+import { Switch } from "@/components/ui/switch";
 import { DataTable, type Column } from "@/components/ui/table";
 import { useToast } from "@/components/ui/toast";
 
@@ -31,6 +41,13 @@ const columns: Column<Booking>[] = [
   { key: "customer", header: "Customer", cell: (b) => b.customer },
   { key: "service", header: "Service", cell: (b) => <span className="text-ink-muted">{b.service}</span> },
   { key: "price", header: "Price", cell: (b) => b.price, align: "end" },
+];
+
+const zones = [
+  { value: "Asia/Kolkata", label: "Kolkata (Asia)", detail: "GMT+5:30 · India", keywords: "India" },
+  { value: "Asia/Dubai", label: "Dubai (Asia)", detail: "GMT+4 · United Arab Emirates", keywords: "UAE" },
+  { value: "Europe/London", label: "London (Europe)", detail: "GMT · United Kingdom", keywords: "UK Britain" },
+  { value: "America/New_York", label: "New York (America)", detail: "GMT-5 · United States", keywords: "USA" },
 ];
 
 const services = [
@@ -66,6 +83,11 @@ function Section({ title, children }: { title: string; children: ReactNode }) {
 function Panel({ theme }: { theme: "light" | "dark" }) {
   const toast = useToast();
   const [service, setService] = useState<string | undefined>(undefined);
+  const [zone, setZone] = useState<string>("Asia/Kolkata");
+  const [online, setOnline] = useState(true);
+  const [ticked, setTicked] = useState(true);
+  const [duration, setDuration] = useState(30);
+  const [confirming, setConfirming] = useState(false);
   return (
     <div data-theme={theme} className="flex flex-col gap-4 bg-paper p-3 text-ink">
       <div className="flex items-center justify-between">
@@ -177,6 +199,79 @@ function Panel({ theme }: { theme: "light" | "dark" }) {
             }
           />
         </Dialog>
+      </Section>
+
+
+      <Section title="Setup controls">
+        <PageHeader title="Services" kicker="Page header" description="A serif title, a line of context and the main action." action={<Button>Add a service</Button>} />
+        <FormField label="Timezone" hint="Combobox: type to filter, arrows to move, Enter to choose.">
+          {(control) => (
+            <Combobox
+              {...control}
+              options={zones}
+              value={zone}
+              onChange={setZone}
+              suggested={["Asia/Kolkata"]}
+              suggestedLabel="In India"
+            />
+          )}
+        </FormField>
+        <FormField label="Combobox, disabled">
+          {(control) => <Combobox {...control} options={zones} value="Europe/London" onChange={() => {}} disabled />}
+        </FormField>
+        <FormField label="Accept online bookings" hint={online ? "On" : "Off"}>
+          {(control) => <Switch {...control} checked={online} onCheckedChange={setOnline} />}
+        </FormField>
+        <FormField label="Switch, disabled">{(control) => <Switch {...control} checked disabled />}</FormField>
+        <CheckboxGroup legend="Services Asha performs" hint="A group of checkboxes is a fieldset with a legend.">
+          <Checkbox checked={ticked} onCheckedChange={setTicked} label="Haircut" hint="30 min · ₹400.00" />
+          <Checkbox checked={false} onCheckedChange={() => {}} label="Hair colour (disabled)" disabled />
+        </CheckboxGroup>
+        <FormField label="Price" hint="Input group with a prefix">
+          {(control) => (
+            <InputGroup prefix="₹">
+              <Input {...control} inputMode="decimal" defaultValue="499.50" className="tabular" />
+            </InputGroup>
+          )}
+        </FormField>
+        <FormField label="Duration" hint="Presets fill in the field; the field stays the control.">
+          {(control) => (
+            <div className="flex flex-col gap-1">
+              <InputGroup suffix="min">
+                <Input {...control} type="number" value={duration} onChange={(e) => setDuration(Number(e.target.value))} className="tabular" />
+              </InputGroup>
+              <Presets label="Common durations" values={[15, 30, 45, 60]} current={duration} onPick={setDuration} />
+            </div>
+          )}
+        </FormField>
+        <div className="flex flex-wrap gap-1">
+          <Badge>Inactive</Badge>
+          <Badge tone="accent">Owner</Badge>
+          <Badge tone="success">Has a login</Badge>
+          <Badge tone="warning">Business closed</Badge>
+          <Badge tone="danger">Cancelled</Badge>
+        </div>
+        <Button variant="secondary" onClick={() => setConfirming(true)}>
+          Open a confirmation
+        </Button>
+        <ConfirmDialog
+          open={confirming}
+          onOpenChange={setConfirming}
+          title="Deactivate Haircut?"
+          confirmLabel="Deactivate"
+          tone="danger"
+          onConfirm={() => setConfirming(false)}
+        >
+          <p className="text-sm">Existing bookings stay as they are.</p>
+        </ConfirmDialog>
+      </Section>
+
+      <Section title="Loading, empty and error">
+        <LoadingBlock label="Loading services" />
+        <EmptyState title="No services yet" action={<Button size="sm">Add your first service</Button>}>
+          Add what you offer, such as &ldquo;Haircut, 30 minutes, ₹400&rdquo;.
+        </EmptyState>
+        <ErrorState message="Can't reach Hourloom. Check your connection and try again." onRetry={() => {}} />
       </Section>
 
       <Section title="Tables">

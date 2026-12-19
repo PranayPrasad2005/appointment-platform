@@ -55,6 +55,43 @@ describe("applyServerErrors", () => {
     expect(result.current.formState.errors.business_name?.message).toBe("That is not a business name we accept.");
   });
 
+  it("puts one coded error on several fields, with the server's or its own messages", () => {
+    const { result } = renderHook(useSignupForm);
+    const error = apiErrorFrom(422, { detail: "lead time must be shorter", code: "too_close" });
+    act(() => applyServerErrors(result.current, error, { too_close: ["email", "password"] }));
+    expect(result.current.formState.errors.email?.message).toBe("Lead time must be shorter.");
+    expect(result.current.formState.errors.password?.message).toBe("Lead time must be shorter.");
+
+    act(() =>
+      applyServerErrors(result.current, error, { too_close: { email: "Shorter than the horizon.", business_name: "Or longer horizon." } }),
+    );
+    expect(result.current.formState.errors.email?.message).toBe("Shorter than the horizon.");
+    expect(result.current.formState.errors.business_name?.message).toBe("Or longer horizon.");
+  });
+
+  it("maps server field names onto the form's own", () => {
+    const { result } = renderHook(useSignupForm);
+    const error = apiErrorFrom(422, {
+      detail: [
+        { loc: ["body", "min_lead_minutes"], msg: "Input should be less than or equal to 43200", type: "less_than_equal" },
+        { loc: ["body", "intervals", 2, "end_time"], msg: "Bad time", type: "value_error" },
+      ],
+    });
+    act(() =>
+      applyServerErrors(result.current, error, {}, (path) =>
+        path === "min_lead_minutes" ? "password" : path.startsWith("intervals.") ? "email" : undefined,
+      ),
+    );
+    expect(result.current.formState.errors.password?.message).toBe("Input should be less than or equal to 43200.");
+    expect(result.current.formState.errors.email?.message).toBe("Bad time.");
+    expect(result.current.formState.errors.root?.server).toBeUndefined();
+
+    const { result: other } = renderHook(useSignupForm);
+    act(() => applyServerErrors(other.current, error, {}, { min_lead_minutes: "business_name" }));
+    expect(other.current.formState.errors.business_name?.message).toBe("Input should be less than or equal to 43200.");
+    expect(other.current.formState.errors.root?.server?.message).toBe("Bad time.");
+  });
+
   it("shows other API errors, network trouble and surprises at the root", () => {
     const { result } = renderHook(useSignupForm);
     act(() => applyServerErrors(result.current, apiErrorFrom(401, { detail: "invalid email or password" })));

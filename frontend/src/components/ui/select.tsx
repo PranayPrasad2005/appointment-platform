@@ -21,6 +21,7 @@ export interface SelectProps {
   name?: string;
   id?: string;
   required?: boolean;
+  "aria-label"?: string;
   "aria-describedby"?: string;
   "aria-invalid"?: true;
   "aria-required"?: true;
@@ -34,12 +35,20 @@ export interface SelectProps {
  * it inside a <Controller>.
  */
 export function Select({ options, placeholder = "Choose…", className, ref, ...props }: SelectProps) {
-  const { id, "aria-describedby": describedBy, "aria-invalid": invalid, "aria-required": ariaRequired, ...root } = props;
+  const {
+    id,
+    "aria-label": label,
+    "aria-describedby": describedBy,
+    "aria-invalid": invalid,
+    "aria-required": ariaRequired,
+    ...root
+  } = props;
   return (
     <RadixSelect.Root {...root}>
       <RadixSelect.Trigger
         ref={ref}
         id={id}
+        aria-label={label}
         aria-describedby={describedBy}
         aria-invalid={invalid}
         aria-required={ariaRequired}

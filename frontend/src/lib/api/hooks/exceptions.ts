@@ -12,16 +12,21 @@ export function exceptionsKey(tenantId: string, ...parts: (string | Record<strin
 }
 
 /**
- * Time off from `from` (a business-local date) onwards. With staffId, the API
- * returns that person's time off plus the whole-business closures.
+ * Time off overlapping `from` (a business-local date) onwards, or up to `to`
+ * (inclusive) when given. With staffId, the API returns that person's time off
+ * plus the whole-business closures; without, everyone's.
  */
-export function useExceptions({ from, staffId }: { from: string | undefined; staffId?: string }) {
+export function useExceptions({ from, to, staffId }: { from: string | undefined; to?: string; staffId?: string }) {
   const me = useMe();
   return useQuery({
-    queryKey: exceptionsKey(me.tenant.id, { from: from ?? null, staffId: staffId ?? null }),
+    queryKey: exceptionsKey(me.tenant.id, { from: from ?? null, to: to ?? null, staffId: staffId ?? null }),
     enabled: Boolean(from),
     queryFn: () =>
-      unwrap(api.GET("/availability-exceptions", { params: { query: { from: from!, ...(staffId ? { staff_id: staffId } : {}) } } })),
+      unwrap(
+        api.GET("/availability-exceptions", {
+          params: { query: { from: from!, ...(to ? { to } : {}), ...(staffId ? { staff_id: staffId } : {}) } },
+        }),
+      ),
   });
 }
 

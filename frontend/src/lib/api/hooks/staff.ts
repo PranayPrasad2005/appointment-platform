@@ -1,6 +1,6 @@
 "use client";
 
-import { useMutation, useQuery, useQueryClient } from "@tanstack/react-query";
+import { useMutation, useQueries, useQuery, useQueryClient } from "@tanstack/react-query";
 
 import { localDateKey } from "../../format/datetime";
 import { useMe } from "../../session/me";
@@ -30,6 +30,20 @@ export function useStaffHours(staffId: string) {
   return useQuery({
     queryKey: staffKey(me.tenant.id, staffId, "hours"),
     queryFn: () => unwrap(api.GET("/staff/{staff_id}/hours", { params: { path: { staff_id: staffId } } })),
+  });
+}
+
+/**
+ * Working hours of several staff members at once (the calendar's columns).
+ * One request per person, each cached under the same key as useStaffHours.
+ */
+export function useHoursFor(staffIds: string[]) {
+  const me = useMe();
+  return useQueries({
+    queries: staffIds.map((staffId) => ({
+      queryKey: staffKey(me.tenant.id, staffId, "hours"),
+      queryFn: () => unwrap(api.GET("/staff/{staff_id}/hours", { params: { path: { staff_id: staffId } } })),
+    })),
   });
 }
 

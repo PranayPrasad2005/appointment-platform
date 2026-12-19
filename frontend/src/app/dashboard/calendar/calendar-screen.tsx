@@ -99,10 +99,9 @@ export function CalendarScreen() {
   const allowed = !staffList.data ? [] : can.manage ? staffList.data : mine ? [mine] : [];
 
   // Week view: one person, from the URL, else yourself, else the first active member.
-  const weekStaffId =
-    state.view === "week"
-      ? (allowed.find((member) => member.id === state.staff)?.id ?? mine?.id ?? allowed.find((member) => member.active)?.id ?? allowed[0]?.id ?? null)
-      : null;
+  const weekCandidate =
+    allowed.find((member) => member.id === state.staff)?.id ?? mine?.id ?? allowed.find((member) => member.active)?.id ?? allowed[0]?.id ?? null;
+  const weekStaffId = state.view === "week" ? weekCandidate : null;
 
   // Start one day early so a booking running past midnight into the first day still shows.
   const bookings = useBookingsInRange(
@@ -309,7 +308,7 @@ export function CalendarScreen() {
               />
             )}
           </FormField>
-          <Segmented label="Calendar view" value={state.view} options={VIEWS} onChange={(view) => go({ view, staff: view === "week" ? (weekStaffId ?? state.staff) : state.staff })} />
+          <Segmented label="Calendar view" value={state.view} options={VIEWS} onChange={(view) => go({ view, staff: view === "week" ? weekCandidate : state.staff })} />
           {can.manage && (state.view === "week" || usable.length > 1) && (
             <FormField label="Team member" className={cn("w-24", state.view === "day" && "sm:hidden")}>
               {(control) => (

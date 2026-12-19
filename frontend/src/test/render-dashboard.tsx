@@ -18,6 +18,7 @@ export interface Call {
   route: string;
   search: string;
   body: unknown;
+  headers: Record<string, string>;
 }
 
 export type Routes = Record<string, (call: Call) => Response | Promise<Response>>;
@@ -37,7 +38,12 @@ export function renderDashboard(ui: ReactNode, { role = "owner", routes = {} }: 
     const url = new URL(input.url);
     const route = `${input.method} ${url.pathname}`;
     const text = input.method === "GET" ? "" : await input.clone().text();
-    const call: Call = { route, search: url.search, body: text ? JSON.parse(text) : undefined };
+    const call: Call = {
+      route,
+      search: url.search,
+      body: text ? JSON.parse(text) : undefined,
+      headers: Object.fromEntries(input.headers.entries()),
+    };
     calls.push(call);
     const handler = routes[route];
     return handler ? handler(call) : json(404, { detail: `no test route for ${route}` });

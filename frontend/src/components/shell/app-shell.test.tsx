@@ -48,6 +48,19 @@ describe("AppShell", () => {
     expect(current.map((link) => link.textContent)).toContain("Team");
   });
 
+  it("hides Customers from staff, whom the API refuses", async () => {
+    renderDashboard(
+      <SessionControllerProvider controller={fakeController()}>
+        <AppShell>
+          <p>page</p>
+        </AppShell>
+      </SessionControllerProvider>,
+      { role: "staff", routes: { "GET /auth/tenants": () => json(200, tenants) } },
+    );
+    expect(screen.getAllByRole("link", { name: "Calendar" }).length).toBeGreaterThan(0);
+    expect(screen.queryByRole("link", { name: "Customers" })).not.toBeInTheDocument();
+  });
+
   it("switches business from the user menu, leaving the current page first", async () => {
     const controller = fakeController();
     renderDashboard(

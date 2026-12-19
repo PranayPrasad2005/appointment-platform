@@ -9,6 +9,7 @@ import { Checkbox, CheckboxGroup } from "@/components/ui/checkbox";
 import { Combobox } from "@/components/ui/combobox";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
 import { Dialog, DialogClose, DialogContent, DialogTrigger } from "@/components/ui/dialog";
+import { Drawer } from "@/components/ui/drawer";
 import { FormField } from "@/components/ui/form-field";
 import { Input } from "@/components/ui/input";
 import { Notice } from "@/components/ui/notice";
@@ -17,8 +18,10 @@ import { EmptyState, ErrorState } from "@/components/ui/empty-state";
 import { InputGroup } from "@/components/ui/input-group";
 import { PageHeader } from "@/components/ui/page-header";
 import { Presets } from "@/components/ui/presets";
+import { Segmented } from "@/components/ui/segmented";
 import { LoadingBlock } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
+import { Textarea } from "@/components/ui/textarea";
 import { DataTable, type Column } from "@/components/ui/table";
 import { useToast } from "@/components/ui/toast";
 
@@ -181,6 +184,10 @@ function Panel({ theme }: { theme: "light" | "dark" }) {
         </div>
       </Section>
 
+      <Section title="Daily work">
+        <DailyWork />
+      </Section>
+
       <Section title="Dialog">
         <Dialog>
           <DialogTrigger asChild>
@@ -296,6 +303,61 @@ function Panel({ theme }: { theme: "light" | "dark" }) {
           }}
         />
       </Section>
+    </div>
+  );
+}
+
+function DailyWork() {
+  const [view, setView] = useState<"day" | "week">("day");
+  const [open, setOpen] = useState(false);
+  return (
+    <div className="flex flex-col gap-2">
+      <div className="flex flex-wrap items-center gap-2">
+        <Segmented label="Calendar view" value={view} options={[{ value: "day", label: "Day" }, { value: "week", label: "Week" }]} onChange={setView} />
+        <Segmented label="Disabled" value="day" options={[{ value: "day", label: "Day" }, { value: "week", label: "Week" }]} onChange={() => {}} disabled />
+      </div>
+      <FormField label="Note for the booking" hint="Optional. Visible to your team.">
+        {(control) => <Textarea {...control} rows={2} placeholder="Prefers a short fringe" />}
+      </FormField>
+      <FormField label="Reason" error="Keep the reason under 500 characters.">
+        {(control) => <Textarea {...control} rows={2} defaultValue="…" />}
+      </FormField>
+      <div className="flex flex-wrap gap-0.5" role="group" aria-label="Open times">
+        {["9:30 am", "10:00 am", "10:30 am"].map((time, index) => (
+          <button
+            key={time}
+            type="button"
+            aria-pressed={index === 1}
+            className={
+              index === 1
+                ? "tabular h-4 rounded-sm border border-accent bg-accent px-1 text-sm text-on-accent"
+                : "tabular h-4 rounded-sm border border-rule-strong bg-surface px-1 text-sm text-ink hover:border-accent hover:bg-accent-soft"
+            }
+          >
+            {time}
+          </button>
+        ))}
+      </div>
+      <div>
+        <Button variant="secondary" onClick={() => setOpen(true)}>
+          Open a booking drawer
+        </Button>
+      </div>
+      <Drawer
+        open={open}
+        onOpenChange={setOpen}
+        title="Priya Sharma"
+        description="Haircut · Mon, 21 Dec, 2026, 10:00 am"
+        footer={
+          <>
+            <Button variant="secondary">Completed</Button>
+            <Button variant="secondary">No-show</Button>
+            <Button variant="ghost">Cancel booking</Button>
+          </>
+        }
+      >
+        <p className="text-ink-muted">Details of the booking go here, one ruled row per fact.</p>
+      </Drawer>
     </div>
   );
 }

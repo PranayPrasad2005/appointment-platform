@@ -31,7 +31,7 @@ import {
 } from "@/lib/calendar/layout";
 import { calendarSearch, newBookingHref, parseCalendar, type CalendarState, type CalendarView } from "@/lib/calendar/url-state";
 import { cn } from "@/lib/cn";
-import { addDays, formatDate, todayKey } from "@/lib/format/datetime";
+import { addDays, formatDate, formatWallDay, todayKey } from "@/lib/format/datetime";
 import { dayBounds, hourMarks, isDateKey, weekStart, type DayBounds } from "@/lib/format/zoned";
 import { ownStaff, useCan, useMe } from "@/lib/session/me";
 import { useNow } from "@/lib/use-now";
@@ -43,14 +43,6 @@ const VIEWS: { value: CalendarView; label: string }[] = [
   { value: "day", label: "Day" },
   { value: "week", label: "Week" },
 ];
-
-const DAY_LABEL: Intl.DateTimeFormatOptions = { weekday: "short", day: "numeric", month: "short" };
-
-/** "Mon, 21 Dec" for a local date key, as written (no timezone involved). */
-function dayLabel(dateKey: string): string {
-  const [y, m, d] = dateKey.split("-").map(Number) as [number, number, number];
-  return new Intl.DateTimeFormat("en-IN", { ...DAY_LABEL, timeZone: "UTC" }).format(new Date(Date.UTC(y, m - 1, d)));
-}
 
 function clockChange(day: DayBounds): string | null {
   if (day.minutes < 1440) return `Clocks go forward: ${day.minutes / 60}-hour day`;
@@ -130,7 +122,7 @@ export function CalendarScreen() {
           key: day.dateKey,
           staff: columnStaff[0]!,
           day,
-          heading: dayLabel(day.dateKey),
+          heading: formatWallDay(day.dateKey),
           badge: clockChange(day),
         }))
       : columnStaff.map((member) => ({
@@ -175,7 +167,7 @@ export function CalendarScreen() {
   }, [target, viewKey]);
 
   const step = state.view === "week" ? 7 : 1;
-  const title = !tz || !first ? "Calendar" : state.view === "week" ? `Week of ${dayLabel(first.dateKey)}` : formatDate(first.start, tz);
+  const title = !tz || !first ? "Calendar" : state.view === "week" ? `Week of ${formatWallDay(first.dateKey)}` : formatDate(first.start, tz);
 
   let grid;
   if (settings.isPending || staffList.isPending) grid = <LoadingBlock label="Loading the calendar" />;

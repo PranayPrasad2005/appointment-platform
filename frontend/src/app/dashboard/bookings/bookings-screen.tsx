@@ -19,7 +19,7 @@ import type { Booking } from "@/lib/api/types";
 import { STATUS_LABELS } from "@/lib/booking/rules";
 import { visibleStaff } from "@/lib/calendar/layout";
 import { bookingSearch, newBookingHref, parseBookingFilters, STATUSES, type BookingFilters } from "@/lib/calendar/url-state";
-import { formatDate, formatTime, todayKey } from "@/lib/format/datetime";
+import { formatDate, formatTime, formatWallDate, todayKey } from "@/lib/format/datetime";
 import { formatMoney } from "@/lib/format/money";
 import { isDateKey } from "@/lib/format/zoned";
 import { ownStaff, useCan, useMe } from "@/lib/session/me";
@@ -65,7 +65,8 @@ function BookingList({ filters, timezone, go }: { filters: BookingFilters; timez
   const staff = useStaffList();
   const list = useBookingList({ from: filters.from, to: filters.to, staffId: filters.staff, status: filters.status });
   const rows = list.data?.pages.flatMap((page) => page.items);
-  const staffOptions = visibleStaff(staff.data ?? [], rows ?? []);
+  // Keep the filtered person in the list even when inactive and with nothing on this page.
+  const staffOptions = visibleStaff(staff.data ?? [], [...(rows ?? []), ...(filters.staff ? [{ staff_id: filters.staff, status: "confirmed" }] : [])]);
 
   const columns: Column<Booking>[] = [
     {
@@ -141,7 +142,7 @@ function BookingList({ filters, timezone, go }: { filters: BookingFilters; timez
       </div>
 
       <DataTable
-        caption={`Bookings from ${formatDate(`${filters.from}T12:00:00Z`, "UTC")} to ${formatDate(`${filters.to}T12:00:00Z`, "UTC")}`}
+        caption={`Bookings from ${formatWallDate(filters.from)} to ${formatWallDate(filters.to)}`}
         columns={columns}
         rows={rows}
         rowKey={(booking) => booking.id}

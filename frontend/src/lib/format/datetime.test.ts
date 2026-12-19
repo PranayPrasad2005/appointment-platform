@@ -2,6 +2,7 @@ import { describe, expect, it } from "vitest";
 
 import {
   addDays,
+  formatWallDay,
   describeWallRange,
   formatClock,
   formatDate,
@@ -105,5 +106,11 @@ describe("describeWallRange", () => {
     expect(describeWallRange("2026-12-24T14:00:00", "2026-12-25T10:00:00").text).toBe(
       "Thu, 24 Dec, 2026, 2:00 pm – Fri, 25 Dec, 2026, 10:00 am",
     );
+  });
+});
+
+describe("formatWallDay", () => {
+  it("shows a local date key as written, without the device's zone", () => {
+    expect(formatWallDay("2027-01-11")).toBe("Mon, 11 Jan");
   });
 });

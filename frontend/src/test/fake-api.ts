@@ -66,6 +66,17 @@ export function fakeServer(): FakeServer {
           server.cookieTenant = key;
           return json(200, sessionFor(key, ++issued));
         }
+        case "GET /auth/tenants":
+          if (!tenantOfToken) return json(401, { detail: "not authenticated" });
+          return json(200, (Object.keys(tenants) as TenantKey[]).map(choice));
+        case "POST /auth/switch-tenant": {
+          if (!tenantOfToken) return json(401, { detail: "not authenticated" });
+          const body = (await request.json()) as { tenant_id: string };
+          const key = (Object.keys(tenants) as TenantKey[]).find((k) => tenants[k].id === body.tenant_id);
+          if (!key) return json(403, { detail: "not a member of that tenant" });
+          server.cookieTenant = key;
+          return json(200, sessionFor(key, ++issued));
+        }
         case "POST /auth/refresh":
           return server.cookieTenant ? json(200, sessionFor(server.cookieTenant, ++issued)) : json(401, { detail: "no session" });
         case "POST /auth/logout":

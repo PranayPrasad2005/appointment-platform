@@ -10,7 +10,6 @@
 import createClient from "openapi-fetch";
 
 import { API_URL } from "./config";
-import { ApiError, apiErrorFrom, networkError } from "./errors";
 import { refreshSession, type Refresh } from "./refresh";
 import { tokenStore, type TokenStore } from "./token-store";
 import type { paths } from "./types";
@@ -80,17 +79,6 @@ export function createAuthFetch(options: AuthFetchOptions = {}): (input: Request
 export const api = createClient<paths>({ baseUrl: API_URL, fetch: createAuthFetch() });
 export type Api = typeof api;
 
-/**
- * Await an openapi-fetch call and return its data, or throw an ApiError.
- *     const me = await unwrap(api.GET("/auth/me"));
- */
-export async function unwrap<D>(call: Promise<{ data?: D; error?: unknown; response: Response }>): Promise<D> {
-  let result: { data?: D; error?: unknown; response: Response };
-  try {
-    result = await call;
-  } catch (cause) {
-    throw cause instanceof ApiError ? cause : networkError(cause);
-  }
-  if (!result.response.ok) throw apiErrorFrom(result.response.status, result.error, result.response.headers);
-  return result.data as D;
-}
+// unwrap() lives in unwrap.ts so the public booking pages can use it without this module
+// (which pulls in the token store and the refresh logic).
+export { unwrap } from "./unwrap";

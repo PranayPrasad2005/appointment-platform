@@ -502,3 +502,89 @@ Staff cannot read or create customers, so their form sends the name and phone in
 5. Why is the Customers item hidden from staff if the API refuses them anyway?
 
 Answers: 1) 240 real minutes: the clocks go back at 02:00, so 01:00–02:00 happens twice and four real hours pass between midnight and 03:00. Columns measure real time. 2) A Ben column with an **Inactive** badge holding that booking: `visibleStaff` keeps inactive members who have bookings in view, so no booking disappears. 3) `BookingSubmitter` reuses the same `Idempotency-Key` for an unchanged body; the API stored the key with the first booking and returns that booking (`Idempotent-Replayed: true`). 4) "Someone else booked that time", the time buttons refreshed without that time; the customer, service, person, date and note stay. 5) Courtesy: a link that always fails is confusing. The protection is the API's `manager` dependency (403).
+
+# How Phase 3b step 3 works (public booking pages)
+
+## The idea in one paragraph
+Customers now book without an account at `/book/<slug>`: choose a service, a person (or **Any available**), a day and a time, type a name and phone, check and confirm. The confirmation gives them a **manage link** and an **Add to calendar** file, and the link opens `/book/<slug>/manage`, where they see the booking and can cancel it until the cutoff. The pages are server-rendered with the business's name and services (fast on phones, and a shared link previews well), load **no session code**, show every time in the business's timezone with its name next to it, and cannot book twice on a flaky connection. Owners get a **Share on WhatsApp** button next to their booking link.
+
+## What changed on the backend, and why
+| Change | Why | Safety |
+| --- | --- | --- |
+| `country_code` and `calling_code` on `GET /public/{slug}` | The phone field shows the business's code (`+91`), because the API reads a number without `+` as a number of that country | Read through the normal tenant session after `public_tenant_by_slug`; `public_lookup` gained nothing. The calling code comes from `phonenumbers`, the same library that normalises the number. Tests: `test_info_shows_the_business_and_its_rules`, `test_info_without_a_country_has_no_calling_code` |
+
+## Files and what each one does
+| File | What it does | Why |
+| --- | --- | --- |
+| `src/app/(app)/layout.tsx` | `AppProviders` (session, refresh, token store) for the sign-in screens, dashboard and styleguide, which moved into the `(app)` route group | The root layout no longer loads the session, so `/book` never does. URLs did not change: a `(group)` folder is not part of the path |
+| `src/app/book/layout.tsx`, `src/lib/public/providers.tsx` | `PublicProviders`: a TanStack Query client and nothing else | Customers are never signed in; no refresh request, no token, no BroadcastChannel |
+| `src/lib/api/public-client.ts`, `unwrap.ts` | `publicApi`: openapi-fetch with plain `fetch` and `credentials: "omit"`; `unwrap()` moved to its own module (re-exported from `client.ts`) | The public pages share the error handling (`ApiError`, codes, Retry-After) without importing `client.ts`, which pulls in the refresh logic |
+| `src/app/book/no-session.test.ts` | Replaces `refresh`, `token-store`, `client` and the session modules with versions that throw when imported, then imports every `/book` module | Proof, not a promise: a future import of session code from a public page fails the tests |
+| `src/lib/public/server.ts` | `getPublicPage(slug)`: info and services, fetched on the server, cached 60 s per slug, wrapped in React `cache()` | Shared by `generateMetadata` and the page in one request; see "The 60-second cache" |
+| `src/app/book/[slug]/page.tsx`, `not-found.tsx` | Server page: business name, timezone label, title and Open Graph tags; `notFound()` for an unknown or switched-off slug | The HTML already says who the business is and what they offer |
+| `src/components/public/*` | `PublicFrame` (one calm column, Hourloom small in the footer), `Unavailable`, `Busy`, `ChoiceButton` (56px rows) | Built once for both pages, on the same tokens as the dashboard |
+| `src/lib/public/flow.ts` | The steps as a pure reducer; `bookingBody` (always the same key order); `restoredState` (a saved body back into a review step) | Step order, skipping, and what each change keeps are unit-tested without a browser |
+| `src/app/book/[slug]/booking-flow.tsx` | Wires the reducer to the steps, submits, handles each error code | The only component that talks to `POST /bookings` |
+| `choose-steps.tsx`, `time-step.tsx`, `details-step.tsx`, `review-step.tsx`, `confirmation.tsx`, `step-heading.tsx` | One component per step; each heading takes focus when its step opens | Short files, each with one job |
+| `src/lib/public/days.ts` | 14-day windows up to the horizon; slots by local date and by Morning/Afternoon/Evening, read from `start_local` | The API already converted to the business's zone; the browser never converts again |
+| `src/lib/public/zone.ts` | "Kolkata time (GMT+5:30)" | The label beside every time |
+| `src/lib/public/details-form.ts` | zod schema for name, phone, email, note, mirroring `CustomerDetails` | Same limits as the API; server 422s land on the same fields |
+| `src/lib/booking/submit.ts` | `BookingSubmitter` now takes a `KeyStore` (memory by default) | One submitter for the dashboard (memory) and the public page (sessionStorage) |
+| `src/lib/public/attempt-store.ts` | The `KeyStore` in sessionStorage, 30-minute expiry, per business | See "Booking exactly once" |
+| `src/lib/public/ics.ts` | Builds the `.ics` file in the browser | See "Add to calendar" |
+| `src/lib/public/manage-token.ts`, `manage/manage-booking.tsx`, `manage/page.tsx` | Read `#t=` and leave it in place; show, cancel, explain `too_late` and `invalid_link` | The link is reusable until the booking is cancelled or starts |
+| `src/lib/public/hooks.ts`, `use-countdown.ts` | Availability query (keys `["public", slug, ...]`), the booking and manage calls; a seconds countdown for 429 | There is no tenant id on these pages, so the slug starts the key |
+| `src/components/dashboard/booking-link.tsx` | **Share on WhatsApp** next to **Copy link** (Settings and Today) | `wa.me/?text=` with "Book your appointment at {name}: {link}", opened with `rel="noopener noreferrer"` |
+| `next.config.ts` | `/book/:slug/manage` gets `Referrer-Policy: no-referrer`; `allowedDevOrigins` from `DEV_ALLOWED_ORIGINS` | The manage page keeps a secret in its address; the phone test needs the dev server reachable by IP |
+| `src/test/stub-fetch.ts`, `public-fixtures.ts` | The fetch stub (moved out of `render-dashboard.tsx`), a Kolkata salon with a one-person and a two-person service | Public tests do not import any session test helper |
+
+## How the main flows work
+**Opening the page.**
+1. The server calls `GET /public/{slug}` and `/services` (from the cache if it is under 60 seconds old). A 404 renders the "isn't available" page with status 404; other trouble renders "couldn't open this page just now", not a 404.
+2. `generateMetadata` uses the same result (React `cache()`): `Book at <name>`, a description listing up to four services with duration and price, Open Graph and Twitter tags, and `noindex`. An unknown slug gets the generic title "Booking page", so even the title does not reveal whether a business exists.
+3. The flow is a client component, but it is rendered to HTML on the server too, so the service list is in the first response. The browser then takes over (hydration) and, if this tab has an unfinished attempt, restores it.
+
+**Choosing a time.**
+1. One `GET /public/{slug}/availability?service_id&from&to[&staff_id]` covers 14 days from today in the business's zone (`todayKey(tz)`), the API's maximum. The last date offered is today + horizon.
+2. Slots are grouped by `start_local`'s date. Days with none are disabled (`aria-label` says "no open times") and the first open day is selected, derived during render, so no effect has to "fix" the state.
+3. The strip is a `radiogroup`: one Tab stop, arrow keys and Home/End move between open days only. Times are buttons grouped Morning (before 12:00), Afternoon (before 17:00), Evening, by the business's clock.
+4. **Later dates** loads the next window; **Earlier dates** goes back (cached).
+
+**Booking exactly once.**
+1. On Confirm, `BookingSubmitter.keyFor(body)` looks in the `KeyStore`: the same body (as JSON) gets the saved key, any change gets a new one, saved with the body and the time.
+2. `POST /public/{slug}/bookings` with `Idempotency-Key`. The API stores the key in the booking's transaction, so a retry with that key returns the first booking (`Idempotent-Replayed: true`) with a fresh manage link.
+3. Success clears the store. A network error keeps it: pressing Confirm again, **or reloading the page**, reuses the key. After a reload the flow rebuilds the review step from the saved body (`restoredState`), and `bookingBody` serialises it identically, so the key matches.
+4. `503 try_again`: the submitter waits `Retry-After` and retries with the same key, up to three times ("busy, trying again").
+5. `409 slot_taken`/`slot_unavailable`: availability is refetched, the flow returns to the time step with a note, and service, person and details stay. Another time is another body, so another key.
+6. `429`: "Too many attempts. Try again in N seconds", counting down, Confirm disabled. `422 invalid_phone` (or any field error) returns to the details step with the message on the field. `404 not_found` (switched off meanwhile) shows the unavailable page.
+
+**Add to calendar.** `buildIcs` writes `DTSTART;TZID=Asia/Kolkata:20261222T100000`: the business's wall time and zone. An iCalendar file that names a TZID must describe it in a `VTIMEZONE`, which normally lists every daylight-saving rule of the zone; the browser has no rule database, only Intl's offset at an instant. So the file has a one-observance `VTIMEZONE` with the offset in force at the booking (`+0530`; London `+0100` in July, `+0000` in January), which is exact for this event. If the clocks change *during* the booking, the file uses UTC times (`…Z`) instead, which are always right. Lines are CRLF-terminated, text is escaped and long lines folded at 75 bytes without splitting a character. The manage link is **not** in the file: calendars sync to other services and get shared, and anyone with the link can cancel.
+
+**Managing.**
+1. `/book/<slug>/manage#t=<token>`: browsers never send the fragment to a server. The page reads `t` with `useSyncExternalStore` (and follows `hashchange`) and **leaves it in the address bar**, unlike `#token=` email links, which are read once and removed: this link is the customer's way back until the booking is cancelled or starts.
+2. `POST …/bookings/manage {token}` shows the booking. Looking does not use the link up.
+3. The page offers **Cancel booking** only while the booking is confirmed and now is before `cancellable_until` (the clock ticks every 30 s). Otherwise it explains the cutoff ("up to 1 day before … Please contact <business> directly").
+4. `POST …/bookings/cancel {token, reason}`. Success shows the cancelled booking; the link is now used, so a reload says "This link no longer works". `409 too_late` (for example, the owner lengthened the cutoff meanwhile) shows the explanation; the API rolled back the "used" mark, so the link still works.
+5. The page sends `Referrer-Policy: no-referrer` and `noindex`, so its address goes nowhere.
+
+## The 60-second cache
+Every server-side fetch reaches the API from the web server's address. The public read limit is 120 requests a minute **per IP**, so without a cache every visitor would share one counter, and a busy day would lock everyone out. With Next's data cache (`next: { revalidate: 60 }`), the API sees about one read per slug per minute, however many people open the page. The cost: a new price, or a switched-off page, can show in the HTML for up to a minute. Nothing that matters is cached: availability and booking come straight from the API in the browser (each visitor's own IP), and they answer 404 at once when booking is off, which shows the unavailable page.
+
+## Decisions to remember
+- **No session code on public pages**, enforced by `no-session.test.ts`. The refresh cookie is `SameSite=Strict` and on path `/auth` anyway; the point is that a public page has no reason to run login code at all, and less code means less to go wrong.
+- **The booking attempt in sessionStorage holds personal details** (name, phone, email, note: the request body). That is why it is short-lived: written only when Confirm is pressed, deleted on success and by **Start over**, and deleted when read more than 30 minutes after it was saved. sessionStorage belongs to one tab and disappears when the tab closes; other sites cannot read it. The "access token only in memory" rule is about login sessions, which these pages do not have; the attempt has no value to an attacker beyond the details the customer just typed into the same page.
+- **Both pages are `noindex` for now.** Planned: a setting **"Allow search engines to list my booking page"**, default off, available only to businesses with a verified email (later perhaps only once they have real bookings, or after a review). Signup is open, so indexed pages would be an easy way to put spam or scam pages under our domain into search results.
+- **No Open Graph image yet.** WhatsApp shows the title and description; a generated image with the business name is a later nicety. Previews need a public address: WhatsApp's servers cannot fetch `localhost` or a LAN IP.
+- **Confirmation messages come later** (Phase 4 email, Phase 5 WhatsApp, from the `booking.created` outbox event). Until then the confirmation screen says so and makes the manage link and the calendar file prominent.
+- **Any available sends no `staff_id`**, so the API picks the least busy free person; a one-person service skips the question and also sends none.
+- **The phone is not parsed in the browser.** The API's `phonenumbers` with the business's country decides; the browser only shows the code. One rule, in one place.
+- **`useCountdown` and `useNow`** keep the page honest about time without reloads: the 429 countdown, and Cancel disappearing at the cutoff.
+
+## Check yourself
+1. A customer presses Confirm in a tunnel; the request reaches the API, but the response never arrives. They reload the page at home. Why do they not end up with two bookings?
+2. Why is the manage token left in the address bar, when the email tokens are removed from it?
+3. The salon raises its price. When does the booking page show the new price, and why not at once?
+4. Why does the `.ics` file use UTC times for a one-hour London booking starting at 01:30 BST on 25 October 2026 (the night the clocks go back), and local times for nearly every other one?
+5. How do we know a future change will not make `/book` load the refresh code?
+
+Answers: 1) The first attempt's key and body are in sessionStorage. After the reload the flow restores the review step from that body; Confirm sends the same body with the same key, and the API, which stored the key with the booking, returns the existing booking instead of making another. 2) The email tokens are single-use secrets for one action; the manage link is the customer's lasting way back to the booking until it is cancelled or starts, so a reload or a bookmark must keep working. It is still never sent in a URL (fragments stay in the browser; the token goes in POST bodies), and the page sends no Referer. 3) Within 60 seconds: the server's info and services are cached that long per slug, so that every visitor does not count against one shared per-IP limit. 4) The clocks go back during that booking, so its start and end have different offsets (+0100, +0000), and a one-observance `VTIMEZONE` can describe only one; UTC is exact for both. 5) `no-session.test.ts` makes the session modules throw when imported and imports every `/book` module; any new import path to them fails the test.

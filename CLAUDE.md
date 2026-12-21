@@ -2,7 +2,7 @@
 
 Multi-tenant appointment and customer-engagement platform: web dashboard, WhatsApp chat and voice agents, n8n workflows, email.
 Full design: `docs/design.md` (read the relevant section before starting a phase). Build order: the 8 phases in its roadmap.
-Current state: Phase 1 (foundation), Phase 2 (auth and email, migrations 0002-0006) and Phase 3a (booking engine backend, migrations 0007-0012) done. Phase 3b (Next.js dashboard and public booking pages) in progress: step 1 (frontend foundation in `frontend/`, product name Hourloom), step 2a (app shell; settings, services and team screens; business switcher) and step 2b (Today, calendar, bookings with drawer, new booking, customers) done; next, the invite flow and members list, then the public booking pages.
+Current state: Phase 1 (foundation), Phase 2 (auth and email, migrations 0002-0006) and Phase 3a (booking engine backend, migrations 0007-0012) done. Phase 3b (Next.js dashboard and public booking pages) in progress: step 1 (frontend foundation in `frontend/`, product name Hourloom), step 2a (app shell; settings, services and team screens; business switcher), step 2b (Today, calendar, bookings with drawer, new booking, customers) and step 3 (public booking pages `/book/[slug]` and `/book/[slug]/manage`) done; next, the invite flow and members list.
 
 ## Stack
 - Backend: Python 3.12, FastAPI, SQLAlchemy 2, Alembic, PostgreSQL 16 with row-level security, Redis. Modular monolith in `backend/app`.
@@ -53,6 +53,7 @@ Current state: Phase 1 (foundation), Phase 2 (auth and email, migrations 0002-00
 - `cn()` does not merge Tailwind classes: never pass a class that conflicts with a component's own (e.g. `px-1` to Button).
 - Forms: react-hook-form with a zod schema, and `applyServerErrors(form, error)` for server errors.
 - Tokens from emails arrive in the URL fragment (`#token=`); read them with `useFragmentToken()` and send them only in POST bodies.
+- Public pages (`src/app/book/`) load no session code: call the API through `publicApi` (`src/lib/api/public-client.ts`) + `unwrap()` (`src/lib/api/unwrap.ts`), use `PublicProviders`, query keys start with `["public", slug]`; `no-session.test.ts` enforces it. Session pages live in the `src/app/(app)/` route group. The manage token (`#t=`) stays in the address bar and goes only in POST bodies.
 - No inline `<script>`: the CSP nonce (`src/proxy.ts`) blocks it. After changing the API, run `npm run api:types`.
 
 ## For each phase, also deliver

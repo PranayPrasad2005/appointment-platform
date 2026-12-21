@@ -392,6 +392,57 @@ $b = Invoke-WebRequest -Method Post -Uri "$api/bookings" -Headers $auth -Content
 
 **Checks** in `frontend`: `npm run lint`, `npm run typecheck`, `npm test` (expected `Tests  240 passed`), `npm run build`, and `npm run api:types` followed by `git status` (no change). In `backend`: `pytest -q` (expected `528 passed`) and `ruff check .`.
 
+## 9e. Public booking pages (Phase 3b step 3)
+Customers now book at `http://localhost:3000/book/<your-slug>` and manage their booking from the link they get. Start the API (step 6) and the web app (9b); the email worker is not needed. **No migration** is needed: `GET /public/{slug}` gained two read-only fields (`country_code`, `calling_code`). After pulling, run `npm ci` in `frontend` once, and add `NEXT_PUBLIC_APP_URL=http://localhost:3000` to `frontend\.env.local` (see `.env.example`).
+
+**Before you start:** as the owner, in **Settings**, check that **Public booking** is on, the country is India and the timezone `Asia/Kolkata`; you need the service and Asha and Ben with hours from 9c/9d. The **Your booking link** box (Settings and Today) shows the address, with **Copy link** and **Share on WhatsApp**.
+
+**Click-through test.** Chrome, logged **out** is fine (the page needs no login). Use a second browser profile or a private window to see it as a customer would.
+1. **Share on WhatsApp** (Settings): a new tab opens `wa.me` with "Book your appointment at <your business>: http://localhost:3000/book/<slug>". Close it without sending.
+2. Open the booking link. Expected: your business name in the large serif face, "All times are in Kolkata time (GMT+5:30)", and your services with duration and price. View the page source (Ctrl+U): the business name, `<title>Book at …</title>`, `og:title`, `og:description` and `<meta name="robots" content="noindex, nofollow">` are in the HTML.
+3. Choose the service. With two people: **Who would you like?** with **Any available** first. Choose it. (A one-person service skips this step: "Step 2 of 4".)
+4. Expected: a strip of 14 days from today. Days without open times are struck through and cannot be chosen; the first open day is selected. Times are buttons under Morning, Afternoon and Evening. Press Tab to reach the strip, then the arrow keys: the selection moves only between open days. Click **Later dates**: the next 14 days; it disappears at your booking horizon, with "Bookings open up to …".
+5. Pick a time. **Your details**: the phone field shows `+91`. Type `98765 22222` with no country code, your name, and **Continue**. Typing `+44…` makes the `+91` disappear.
+6. **Check and confirm** lists everything with **Change** links. Click **Confirm booking**. Expected: "You're booked", the summary, **Cancel by** (24 hours before by default), the manage link with **Copy link** and **Add to calendar**, and a note that confirmation messages are coming soon.
+7. **Add to calendar** downloads `booking.ics`. Open it (Outlook or the Windows Calendar app), or import it into Google Calendar. Expected: the right time. Open it in Notepad: `DTSTART;TZID=Asia/Kolkata:…` with the Kolkata wall time and a `VTIMEZONE` block with `TZOFFSETTO:+0530`.
+8. In the dashboard (owner, another window), the booking is on **Today** or the calendar with "Booked through: Online booking page", customer `+919876522222`.
+9. **Retry safety.** Book again up to **Check and confirm**. In DevTools (F12) > Network, choose **Offline**, click **Confirm booking**. Expected: "Can't reach Hourloom…". Application > Session storage shows `hourloom.book.<slug>` with a `key`. Switch back to **No throttling** and **reload the page**. Expected: the review step again with "Your last attempt may not have finished…". Confirm. Expected: booked once; the Network tab shows the same `Idempotency-Key` header as the offline attempt, and the session storage entry is gone. **Start over** also removes it, and it expires by itself after 30 minutes.
+10. **Slot taken.** In two windows, go to **Check and confirm** for the same time with **Asha** chosen. Confirm in the first, then the second. Expected in the second: back on the time step with "Someone else just booked that time…", the times refreshed without it, and after picking another time, your details are still filled in.
+11. **Rate limit.** Booking allows 10 attempts an hour per IP and 5 a day per phone. After the limit: "Too many attempts. Try again in N seconds." counting down, with **Confirm booking** disabled. (Reset in development: `docker compose exec -T redis redis-cli --scan --pattern "rl:public:book:*"` lists the counters; delete each with `docker compose exec -T redis redis-cli del <key>`, or wait out the window.)
+12. **Manage.** Open the manage link from step 6. Expected: the booking, "You can cancel online until …" in Kolkata time, and the `#t=…` still in the address bar (reload: it still works). DevTools > Network: the token appears only in the body of `POST …/bookings/manage`, never in a URL, and the document's Response Headers show `referrer-policy: no-referrer`.
+13. **Cancel** with a reason. Expected: "Your booking is cancelled"; in the dashboard the booking shows Cancelled with your reason; the time is free again on the booking page. Reload the manage link: "This link no longer works", with **Make a new booking**.
+14. **Too late.** Make a booking for tomorrow, then in **Settings** set the cancellation cutoff to **7 days** (save; the horizon must be at least 7 days). Open its manage link: "It's too late to cancel online … Please contact <business> directly", with no Cancel button. If you had the page open before changing the setting, **Cancel booking** gives the same message (the API's `409 too_late`) and the link keeps working. Set the cutoff back to 1 day.
+15. **Unavailable.** Switch **Public booking** off in Settings and reload the booking page within a minute: the page may still show for up to 60 seconds (it is cached), but choosing a service and a person then shows "This booking page isn't available". After a minute the page itself shows it. `http://localhost:3000/book/no-such-business` shows exactly the same page. Switch public booking back on.
+16. **Keyboard only.** Reload the booking page and do a whole booking with Tab, Shift+Tab, Enter, Space and the arrow keys. Every control shows the indigo focus ring, and after each step focus moves to the step's heading.
+
+**Test on a real phone over your Wi-Fi.** Your phone and PC must be on the same **home or office** network.
+
+> **Safety:** do this only on a network you trust. **Never on public Wi-Fi** (cafés, hotels, airports): the API and web app would be reachable by everyone on that network. When Windows Firewall asks whether Python and Node may communicate, tick **Private networks** only and **never Public**; if your Wi-Fi is marked Public, change it in Settings > Network & internet > Wi-Fi > (your network) > Network profile type > **Private**. **Stop both servers (Ctrl+C) when you are done.**
+
+1. Find your PC's address:
+```
+ipconfig
+```
+   Look under "Wireless LAN adapter Wi-Fi" for `IPv4 Address`, for example `192.168.1.20`. Use yours wherever `192.168.1.20` appears below.
+2. API (terminal 1), in `backend` with the venv active:
+```
+$env:CORS_ORIGINS='["http://localhost:3000","http://192.168.1.20:3000"]'
+$env:APP_BASE_URL="http://192.168.1.20:3000"
+uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
+```
+   `--host 0.0.0.0` listens on the Wi-Fi address too; `APP_BASE_URL` makes the manage link point at the address your phone can open.
+3. Web app (terminal 3), in `frontend`. In `.env.local` set `NEXT_PUBLIC_API_URL=http://192.168.1.20:8000` and `NEXT_PUBLIC_APP_URL=http://192.168.1.20:3000`, then:
+```
+$env:DEV_ALLOWED_ORIGINS="192.168.1.20"
+npm run dev -- -H 0.0.0.0
+```
+   Expected: `Network: http://192.168.1.20:3000` in the output. If Windows Firewall asks, allow **Private networks** only.
+4. On the phone, open `http://192.168.1.20:3000/book/<your-slug>` and book. Check: everything fits at phone width without sideways scrolling (except the day strip, which scrolls), the buttons are easy to hit with a thumb, the phone keypad opens for the phone field, **Copy link** works (or selects the link), and **Add to calendar** offers the phone's calendar.
+5. Share the link to yourself on WhatsApp from the phone to see the preview. (WhatsApp's servers cannot reach your PC, so a preview with title and description only appears once the app is deployed on a public address; locally you see a plain link.)
+6. **Afterwards:** Ctrl+C in both terminals, and set `.env.local` back to `http://localhost:8000` and `http://localhost:3000`. The `$env:` values disappear when you close the terminals.
+
+**Checks** in `frontend`: `npm run lint`, `npm run typecheck`, `npm test` (expected `Tests  303 passed`), `npm run build` (lists `/book/[slug]` and `/book/[slug]/manage`), and `npm run api:types` followed by `git status` (no change). In `backend`: `pytest -q` (expected `529 passed`) and `ruff check .`.
+
 ## 10. Run everything in Docker instead
 ```
 Copy-Item .env.example .env
@@ -468,6 +519,13 @@ git push
 | Dashboard: Save stays disabled in Weekly hours | A day has an overlap, an end before its start, or an empty time; the red messages show where. Save also waits until something changed |
 | Dashboard: "Could not switch business" | The membership was removed, or the switch limit (30 an hour) was reached; log out and in again |
 | Step 9d: `UPDATE 0` when linking the staff login | The staff member is not called exactly `Asha`, or an email is wrong; check the Team screen and the emails, then run it again |
+| Booking page: "This booking page isn't available" for your own business | Public booking is off (Settings), or the slug is mistyped. After switching it on, the page can take up to 60 seconds to appear (it is cached) |
+| Booking page: "We couldn't open this page just now" | The web app could not reach the API (is step 6 running?), or the API rate-limited it; wait a moment and reload |
+| Booking page: no days to choose, "No open times in these two weeks" | No working hours in that window, everything is booked, or the lead time hides today; try **Later dates**, check Team > hours and Settings |
+| Phone: the page does not load at `http://192.168.x.x:3000` | The dev server is not listening on the network (`npm run dev -- -H 0.0.0.0`), the firewall blocked Node (allow it on Private networks), the Wi-Fi profile is Public, or the phone is on another network (guest Wi-Fi, mobile data) |
+| Phone: the page loads but shows no times, and the console says `blocked by CORS policy` | The API does not allow the phone's origin: set `CORS_ORIGINS` with `http://192.168.x.x:3000` and restart uvicorn, and point `NEXT_PUBLIC_API_URL` at `http://192.168.x.x:8000` (restart `npm run dev`) |
+| Phone: the page looks unstyled or nothing responds to taps | The dev server refused its own assets for that address: set `DEV_ALLOWED_ORIGINS` to the IP and restart `npm run dev` |
+| The manage link points at `localhost` on the phone | Set `APP_BASE_URL=http://192.168.x.x:3000` for the API and restart it, then book again |
 | Dashboard: New booking shows "No open times on this day" | The person has no hours that day, it is time off or a holiday, everything is booked, or (today) the times have passed. Try another day or "Anyone available" |
 | Dashboard: "Your login is not linked to a team member yet" | A staff login sees only its own staff member's bookings; link it (step 9d) until the invite flow exists |
 | Dashboard: calendar columns look shifted by hours | The business timezone is wrong (Settings); every time is shown in the business's zone, never the computer's |

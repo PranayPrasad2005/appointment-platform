@@ -21,6 +21,7 @@ from dataclasses import asdict
 from datetime import date
 from urllib.parse import quote
 
+import phonenumbers
 from fastapi import APIRouter, Header, Query, Request, Response, status
 from sqlalchemy import text
 from sqlalchemy.orm import Session
@@ -99,9 +100,15 @@ def info(slug: str, request: Request) -> PublicInfoOut:
     ratelimit.hit(limits.PUBLIC_READS_PER_IP, client_ip(request))
     with public_session(slug) as s:
         row = s.execute(
-            text("SELECT name, timezone, min_lead_minutes, booking_horizon_days, cancel_cutoff_minutes FROM tenants")
+            text(
+                "SELECT name, timezone, country_code, min_lead_minutes, booking_horizon_days, "
+                "cancel_cutoff_minutes FROM tenants"
+            )
         ).one()
-    return PublicInfoOut(**row._mapping)
+    # The booking form shows the business's calling code next to the phone field; the API
+    # reads a number typed without "+" in that same region (normalize_phone).
+    calling = phonenumbers.country_code_for_region(row.country_code) if row.country_code else 0
+    return PublicInfoOut(**row._mapping, calling_code=calling or None)
 
 
 @router.get("/services")

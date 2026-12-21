@@ -105,9 +105,16 @@ def test_info_shows_the_business_and_its_rules(api, salon):
     r = api.get(salon.url)
     assert r.status_code == 200, r.text
     assert r.json() == {
-        "name": "Test business", "timezone": "Asia/Kolkata",
+        "name": "Test business", "timezone": "Asia/Kolkata", "country_code": "IN", "calling_code": 91,
         "min_lead_minutes": 60, "booking_horizon_days": 60, "cancel_cutoff_minutes": 1440,
     }
+
+
+def test_info_without_a_country_has_no_calling_code(api, app_engine, salon):
+    with tenant_session(salon.tid, bind=app_engine) as s:
+        s.execute(text("UPDATE tenants SET country_code = NULL"))
+    body = api.get(salon.url).json()
+    assert body["country_code"] is None and body["calling_code"] is None
 
 
 def test_unknown_and_disabled_slugs_give_the_same_404_everywhere(api, app_engine, salon):

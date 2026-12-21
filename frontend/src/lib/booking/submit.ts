@@ -13,6 +13,10 @@
  *   Retry-After (1 second if absent) and send again, up to three times.
  * - 409 slot_taken / slot_unavailable: someone else got the time. Not retried;
  *   the form refreshes the slots and keeps everything else.
+ *
+ * Where the key is kept is a `KeyStore`: memory by default (the dashboard),
+ * sessionStorage on the public booking page, so a reload reuses it too
+ * (src/lib/public/attempt-store.ts).
  */
 import { ApiError } from "../api/errors";
 
@@ -39,29 +43,53 @@ function defaultKey(): string {
   return crypto.randomUUID(); // 36 characters: within the API's 16-128
 }
 
-export class BookingSubmitter<Body> {
-  private key: string | null = null;
-  private body: string | null = null;
-  private readonly newKey: () => string;
+/** One attempt that may or may not have reached the server: its key and the exact body sent. */
+export interface PendingAttempt {
+  key: string;
+  body: string; // JSON.stringify of the body
+}
 
-  constructor(newKey: () => string = defaultKey) {
+export interface KeyStore {
+  load(): PendingAttempt | null;
+  save(attempt: PendingAttempt): void;
+  clear(): void;
+}
+
+export function memoryKeyStore(): KeyStore {
+  let attempt: PendingAttempt | null = null;
+  return {
+    load: () => attempt,
+    save: (next) => {
+      attempt = next;
+    },
+    clear: () => {
+      attempt = null;
+    },
+  };
+}
+
+export class BookingSubmitter<Body> {
+  private readonly newKey: () => string;
+  private readonly store: KeyStore;
+
+  constructor(newKey: () => string = defaultKey, store: KeyStore = memoryKeyStore()) {
     this.newKey = newKey;
+    this.store = store;
   }
 
   /** The key for this body: the previous one if the body is unchanged and not yet booked. */
   keyFor(body: Body): string {
     const text = JSON.stringify(body);
-    if (!this.key || text !== this.body) {
-      this.key = this.newKey();
-      this.body = text;
-    }
-    return this.key;
+    const pending = this.store.load();
+    if (pending && pending.body === text) return pending.key;
+    const key = this.newKey();
+    this.store.save({ key, body: text });
+    return key;
   }
 
   /** Forget the key, so the next submission is a new booking. */
   reset(): void {
-    this.key = null;
-    this.body = null;
+    this.store.clear();
   }
 
   async submit<T>(body: Body, send: (body: Body, key: string) => Promise<T>, options: SubmitOptions = {}): Promise<T> {

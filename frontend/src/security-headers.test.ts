@@ -55,7 +55,9 @@ describe("static security headers (next.config.ts)", () => {
     const rules = await nextConfig.headers!();
     const result: Record<string, string> = {};
     for (const rule of rules) {
-      const matches = rule.source === "/:path*" || rule.source === path;
+      // Next.js path patterns: "/:path*" is everything, ":name" one segment.
+      const pattern = new RegExp(`^${rule.source.replace("/:path*", "(/.*)?").replace(/:\w+/g, "[^/]+")}$`);
+      const matches = pattern.test(path);
       if (matches) for (const { key, value } of rule.headers) result[key] = value; // later rules win, as in Next.js
     }
     return result;
@@ -72,7 +74,11 @@ describe("static security headers (next.config.ts)", () => {
     expect(nextConfig.poweredByHeader).toBe(false);
   });
 
-  it.each(["/reset-password", "/verify-email"])("sends no referrer from %s", async (path) => {
+  it.each(["/reset-password", "/verify-email", "/book/asha-salon-1a2b3c/manage"])("sends no referrer from %s", async (path) => {
     expect((await headersFor(path))["Referrer-Policy"]).toBe("no-referrer");
+  });
+
+  it("keeps the default referrer policy on the booking page itself", async () => {
+    expect((await headersFor("/book/asha-salon-1a2b3c"))["Referrer-Policy"]).toBe("strict-origin-when-cross-origin");
   });
 });

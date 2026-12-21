@@ -6,22 +6,14 @@
 import { QueryClient, QueryClientProvider } from "@tanstack/react-query";
 import { render } from "@testing-library/react";
 import type { ReactNode } from "react";
-import { vi } from "vitest";
 
 import { ToastProvider } from "@/components/ui/toast";
 import type { Me, Role } from "@/lib/api/types";
 import { MeProvider } from "@/lib/session/me";
 
-import { json } from "./fake-api";
+import { stubFetch, type Routes } from "./stub-fetch";
 
-export interface Call {
-  route: string;
-  search: string;
-  body: unknown;
-  headers: Record<string, string>;
-}
-
-export type Routes = Record<string, (call: Call) => Response | Promise<Response>>;
+export { stubFetch, type Call, type Routes } from "./stub-fetch";
 
 export function meFor(role: Role = "owner"): Me {
   return {
@@ -33,21 +25,7 @@ export function meFor(role: Role = "owner"): Me {
 }
 
 export function renderDashboard(ui: ReactNode, { role = "owner", routes = {} }: { role?: Role; routes?: Routes } = {}) {
-  const calls: Call[] = [];
-  vi.stubGlobal("fetch", async (input: Request) => {
-    const url = new URL(input.url);
-    const route = `${input.method} ${url.pathname}`;
-    const text = input.method === "GET" ? "" : await input.clone().text();
-    const call: Call = {
-      route,
-      search: url.search,
-      body: text ? JSON.parse(text) : undefined,
-      headers: Object.fromEntries(input.headers.entries()),
-    };
-    calls.push(call);
-    const handler = routes[route];
-    return handler ? handler(call) : json(404, { detail: `no test route for ${route}` });
-  });
+  const calls = stubFetch(routes);
   const queryClient = new QueryClient({ defaultOptions: { queries: { retry: false }, mutations: { retry: false } } });
   const result = render(
     <QueryClientProvider client={queryClient}>

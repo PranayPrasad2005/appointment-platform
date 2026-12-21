@@ -13,11 +13,21 @@ const securityHeaders = [
 
 // Pages that receive a secret token in the URL fragment. Browsers never send
 // the fragment anyway; no-referrer also keeps the page's address out of any
-// request it makes, belt and braces.
-const tokenPages = ["/verify-email", "/reset-password"];
+// request it makes, belt and braces. The manage page keeps its token in the
+// address bar (the link is reusable), so it needs this most.
+const tokenPages = ["/verify-email", "/reset-password", "/book/:slug/manage"];
+
+// Development only: other hostnames allowed to load the dev server's assets,
+// e.g. your PC's Wi-Fi address when testing on a phone
+// (DEV_ALLOWED_ORIGINS=192.168.1.20). Hostnames only, comma-separated.
+const devOrigins = (process.env.DEV_ALLOWED_ORIGINS ?? "")
+  .split(",")
+  .map((host) => host.trim())
+  .filter(Boolean);
 
 const nextConfig: NextConfig = {
   poweredByHeader: false,
+  ...(devOrigins.length ? { allowedDevOrigins: devOrigins } : {}),
   reactStrictMode: true,
   // No cacheComponents / partial prerendering: a nonce-based CSP needs every page
   // rendered per request, and a prerendered static shell cannot carry a nonce.

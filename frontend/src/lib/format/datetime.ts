@@ -92,6 +92,21 @@ export function formatWallDay(value: string): string {
   return formatter("UTC", { weekday: "short", day: "numeric", month: "short" }).format(wallDate(value));
 }
 
+/** A local date "2027-01-11" in parts for a day strip: { weekday: "Mon", day: "11", month: "Jan" }. */
+export function wallDayParts(value: string): { weekday: string; day: string; month: string } {
+  const date = wallDate(value);
+  return {
+    weekday: formatter("UTC", { weekday: "short" }).format(date),
+    day: formatter("UTC", { day: "numeric" }).format(date),
+    month: formatter("UTC", { month: "short" }).format(date),
+  };
+}
+
+/** A local date "2027-01-11" -> "Monday, 11 January", as written. */
+export function formatWallLongDay(value: string): string {
+  return formatter("UTC", { weekday: "long", day: "numeric", month: "long" }).format(wallDate(value));
+}
+
 /** "2026-12-25T13:30:00" -> "1:30 pm", as written. */
 export function formatWallTime(value: string): string {
   return formatter("UTC", TIME).format(wallDate(value));

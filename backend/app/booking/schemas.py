@@ -373,6 +373,8 @@ ManageToken = Field(min_length=20, max_length=200)
 class PublicInfoOut(BaseModel):
     name: str
     timezone: str
+    country_code: str | None = Field(description="Default region for phone numbers typed without +")
+    calling_code: int | None = Field(description="That country's calling code, e.g. 91 for IN")
     min_lead_minutes: int
     booking_horizon_days: int
     cancel_cutoff_minutes: int

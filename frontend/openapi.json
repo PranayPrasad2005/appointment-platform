@@ -3732,6 +3732,30 @@
             "type": "string",
             "title": "Timezone"
           },
+          "country_code": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Country Code",
+            "description": "Default region for phone numbers typed without +"
+          },
+          "calling_code": {
+            "anyOf": [
+              {
+                "type": "integer"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Calling Code",
+            "description": "That country's calling code, e.g. 91 for IN"
+          },
           "min_lead_minutes": {
             "type": "integer",
             "title": "Min Lead Minutes"
@@ -3749,6 +3773,8 @@
         "required": [
           "name",
           "timezone",
+          "country_code",
+          "calling_code",
           "min_lead_minutes",
           "booking_horizon_days",
           "cancel_cutoff_minutes"

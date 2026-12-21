@@ -274,7 +274,7 @@ function SettingsForm({ settings, options, readOnly }: { settings: BookingSettin
           )}
           <div className="flex flex-col gap-0.5">
             <p className="text-sm font-medium text-ink">Your booking link</p>
-            <BookingLink slug={me.tenant.slug} enabled={settings.public_booking_enabled} />
+            <BookingLink slug={me.tenant.slug} name={me.tenant.name} enabled={settings.public_booking_enabled} />
           </div>
         </Section>
       </fieldset>

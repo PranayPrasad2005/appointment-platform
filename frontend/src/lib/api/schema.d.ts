@@ -1280,6 +1280,16 @@ export interface components {
             name: string;
             /** Timezone */
             timezone: string;
+            /**
+             * Country Code
+             * @description Default region for phone numbers typed without +
+             */
+            country_code: string | null;
+            /**
+             * Calling Code
+             * @description That country's calling code, e.g. 91 for IN
+             */
+            calling_code: number | null;
             /** Min Lead Minutes */
             min_lead_minutes: number;
             /** Booking Horizon Days */

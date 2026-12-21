@@ -187,10 +187,10 @@ export function Today() {
 
       {can.manage && (
         <Section id="link" title="Your booking link" description="Share it wherever customers find you.">
-          <BookingLink slug={me.tenant.slug} enabled={settings.data?.public_booking_enabled} />
+          <BookingLink slug={me.tenant.slug} name={me.tenant.name} enabled={settings.data?.public_booking_enabled} />
           {settings.data && !settings.data.public_booking_enabled && (
             <Notice tone="warning" title="Public booking is switched off">
-              The link shows &ldquo;not found&rdquo; to customers until you switch it on in{" "}
+              The link shows &ldquo;This booking page isn&rsquo;t available&rdquo; to customers until you switch it on in{" "}
               <Link href="/dashboard/settings" className="underline underline-offset-4">
                 Settings
               </Link>

@@ -5,17 +5,27 @@ import { useRef, useState } from "react";
 import { Button } from "@/components/ui/button";
 import { useToast } from "@/components/ui/toast";
 
-/** The public booking page's address (built in a later step at /book/{slug}). */
+/** The public booking page's address. */
 export function bookingUrl(slug: string): string {
   return `${window.location.origin}/book/${slug}`;
 }
 
 /**
+ * A wa.me link that opens WhatsApp (app or web) with the text ready to send,
+ * to a chat the owner picks. No number: wa.me/?text= leaves the choice to them.
+ */
+export function whatsappShareUrl(name: string, url: string): string {
+  return `https://wa.me/?text=${encodeURIComponent(`Book your appointment at ${name}: ${url}`)}`;
+}
+
+/**
  * The booking link with a Copy button. If the browser refuses the clipboard
  * (no permission, not https), the address is selected instead so the owner
- * can copy it by hand.
+ * can copy it by hand. "Share on WhatsApp" opens WhatsApp with the link in a
+ * ready-made message; it opens with noopener and noreferrer, so WhatsApp gets
+ * neither a handle on this tab nor the dashboard's address.
  */
-export function BookingLink({ slug, enabled }: { slug: string; enabled: boolean | undefined }) {
+export function BookingLink({ slug, name, enabled }: { slug: string; name: string; enabled: boolean | undefined }) {
   const toast = useToast();
   const text = useRef<HTMLInputElement>(null);
   const [copied, setCopied] = useState(false);
@@ -47,9 +57,16 @@ export function BookingLink({ slug, enabled }: { slug: string; enabled: boolean 
         onFocus={(event) => event.target.select()}
         className="tabular h-5 w-full min-w-0 rounded-md border border-rule bg-sunken px-1.5 font-mono text-sm text-ink"
       />
-      <Button variant="secondary" onClick={copy} className="shrink-0">
-        {copied ? "Copied" : "Copy link"}
-      </Button>
+      <div className="flex shrink-0 gap-1">
+        <Button variant="secondary" onClick={copy}>
+          {copied ? "Copied" : "Copy link"}
+        </Button>
+        <Button variant="secondary" asChild>
+          <a href={whatsappShareUrl(name, url)} target="_blank" rel="noopener noreferrer">
+            Share on WhatsApp
+          </a>
+        </Button>
+      </div>
     </div>
   );
 }

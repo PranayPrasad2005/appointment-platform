@@ -3,7 +3,7 @@
  * so most mistakes are caught before a request; the server checks again and
  * its 422 messages land on the same fields (see server-errors.ts).
  */
-import { z } from "zod";
+import { z } from "@/lib/forms/zod";
 
 const email = z.email({ error: "Enter an email address like name@example.com." }).max(254);
 

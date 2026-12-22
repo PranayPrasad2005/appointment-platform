@@ -6,7 +6,7 @@
  * duplicate phone); staff cannot read or create customers, so their booking
  * carries the details and the API matches the phone to an existing customer.
  */
-import { z } from "zod";
+import { z } from "@/lib/forms/zod";
 
 import type { BookingIn, Slot } from "@/lib/api/types";
 import { isDateKey } from "@/lib/format/zoned";

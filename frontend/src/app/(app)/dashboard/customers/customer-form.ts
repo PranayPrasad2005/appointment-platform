@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "@/lib/forms/zod";
 
 import type { Customer, CustomerIn, CustomerPatch } from "@/lib/api/types";
 

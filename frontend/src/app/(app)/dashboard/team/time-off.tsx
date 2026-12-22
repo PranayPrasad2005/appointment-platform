@@ -3,7 +3,7 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useState } from "react";
 import { Controller, useForm, useWatch } from "react-hook-form";
-import { z } from "zod";
+import { z } from "@/lib/forms/zod";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";

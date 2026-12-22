@@ -1,4 +1,4 @@
-import { z } from "zod";
+import { z } from "@/lib/forms/zod";
 
 import type { Service, ServiceIn, ServicePatch } from "@/lib/api/types";
 import { fromMinor, isAmount, toMinor } from "@/lib/format/money";

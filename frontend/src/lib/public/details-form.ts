@@ -7,7 +7,7 @@
  * country as the default (a number without + is read as local), and answers
  * 422 invalid_phone, which lands on this field.
  */
-import { z } from "zod";
+import { z } from "@/lib/forms/zod";
 
 export const detailsSchema = z.object({
   name: z.string().trim().min(1, "Enter your name.").max(200, "At most 200 characters."),

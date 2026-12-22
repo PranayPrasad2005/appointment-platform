@@ -105,17 +105,20 @@ function Row({ label, children, onEdit, editLabel }: { label: string; children: 
   return (
     <div className="flex items-start gap-2 border-b border-rule py-1.5">
       <dt className="w-10 shrink-0 text-sm text-ink-muted">{label}</dt>
-      <dd className="min-w-0 flex-1 text-base text-ink">{children}</dd>
-      {onEdit && (
-        <button
-          type="button"
-          onClick={onEdit}
-          aria-label={editLabel}
-          className="inline-flex min-h-6 shrink-0 items-center rounded-md px-1 text-sm text-accent hover:bg-sunken"
-        >
-          Change
-        </button>
-      )}
+      {/* The button is inside the dd: in a <dl>, a row may hold only dt and dd. */}
+      <dd className="flex min-w-0 flex-1 items-start gap-2 text-base text-ink">
+        <div className="min-w-0 flex-1">{children}</div>
+        {onEdit && (
+          <button
+            type="button"
+            onClick={onEdit}
+            aria-label={editLabel}
+            className="inline-flex min-h-6 shrink-0 items-center rounded-md px-1 text-sm text-accent hover:bg-sunken"
+          >
+            Change
+          </button>
+        )}
+      </dd>
     </div>
   );
 }

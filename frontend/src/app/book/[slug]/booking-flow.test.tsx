@@ -164,6 +164,49 @@ describe("BookingFlow", () => {
     expect(booked!.headers["idempotency-key"]).not.toBe(taken!.headers["idempotency-key"]);
   });
 
+  /** Books on 22 Dec at 2:00 pm after 21 Dec has times too; that time is lost, and `left` is what remains. */
+  async function loseTwoOClock(left: ReturnType<typeof slot>[]) {
+    let taken = false;
+    const { calls, user } = setup({
+      [`GET ${route("/availability")}`]: (call) => availability(taken ? left : [TODAY, TWO, SIX])(call),
+      [`POST ${route("/bookings")}`]: () => {
+        taken = true;
+        return json(409, { detail: "that time was just booked by someone else", code: "slot_taken" });
+      },
+    });
+    await user.click(screen.getByRole("button", { name: /Haircut/ }));
+    await user.click(screen.getByRole("button", { name: /Any available/ }));
+    await user.click(await screen.findByRole("radio", { name: "Tuesday, 22 December" }));
+    await user.click(screen.getByRole("button", { name: "2:00 pm" }));
+    await fillAndReview(user);
+    await user.click(screen.getByRole("button", { name: "Confirm booking" }));
+    await screen.findByText(CONFLICT_NOTICE);
+    expect(screen.queryByRole("button", { name: "2:00 pm" })).not.toBeInTheDocument(); // never the stale list
+    return { calls, user };
+  }
+  const TODAY = slot("2026-12-21", "11:00");
+
+  it("after a conflict stays on the chosen day, with its remaining times", async () => {
+    await loseTwoOClock([TODAY, SIX]);
+    expect(await screen.findByRole("radio", { name: "Tuesday, 22 December" })).toBeChecked();
+    expect(screen.getByRole("button", { name: "6:00 pm" })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "2:00 pm" })).not.toBeInTheDocument();
+  });
+
+  it("after a conflict says so when the chosen day is now full, and lets the customer pick another", async () => {
+    const { user } = await loseTwoOClock([TODAY]);
+    expect(await screen.findByText("No times left on Tuesday, 22 December")).toBeInTheDocument();
+    expect(screen.getByRole("radio", { name: "Tuesday, 22 December, no open times" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "11:00 am" })).not.toBeInTheDocument(); // not moved unasked
+    const monday = screen.getByRole("radio", { name: "Monday, 21 December" });
+    expect(monday).not.toBeChecked();
+    expect(monday).toHaveAttribute("tabindex", "0"); // reachable with the keyboard
+    await user.click(monday);
+    expect(screen.queryByText(/No times left/)).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "11:00 am" }));
+    expect(screen.getByLabelText(/^Name/)).toHaveValue("Priya");
+  });
+
   it("on 429 says when to try again and disables Confirm", async () => {
     const { user } = setup({
       [`POST ${route("/bookings")}`]: () => json(429, { detail: "too many requests" }, { "Retry-After": "30" }),

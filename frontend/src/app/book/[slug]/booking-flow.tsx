@@ -100,7 +100,8 @@ export function BookingFlow({ slug, info, services }: { slug: string; info: Publ
 
   function handleFailure(caught: unknown) {
     if (isSlotConflict(caught)) {
-      void queryClient.invalidateQueries({ queryKey: availabilityKey(slug) });
+      // Removed, not invalidated: the old times would show, the lost one included, while new ones load.
+      queryClient.removeQueries({ queryKey: availabilityKey(slug) });
       go({ type: "conflict", notice: CONFLICT_NOTICE });
       return;
     }
@@ -184,6 +185,7 @@ export function BookingFlow({ slug, info, services }: { slug: string; info: Publ
           service={service}
           staffId={state.staffId}
           selected={state.time}
+          lost={state.lostTime}
           notice={state.notice}
           focus={focus}
           onChoose={(time) => go({ type: "time", time })}

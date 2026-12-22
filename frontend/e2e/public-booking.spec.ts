@@ -165,8 +165,7 @@ test("two customers confirm the same slot: one gets it, the other keeps their de
   await test.step("the loser picks another time without typing anything again", async () => {
     const { page, name, phone } = loser;
     await expect(page.getByText("Someone else just booked that time. Please pick another; your details are kept.")).toBeVisible();
-    // The list opens at the first day with times, which may be another day.
-    await page.getByRole("radio", { name: longDay(day), exact: true }).click();
+    await expect(page.getByRole("radio", { name: longDay(day), exact: true })).toBeChecked(); // still the chosen day
     await expect(slot(page, "11:00 am")).toBeVisible();
     await expect(slot(page, "10:00 am")).toHaveCount(0);
     await slot(page, "11:00 am").click();

@@ -1,7 +1,7 @@
 /** Journey 1: a new owner gets from nothing to a business customers can book, using only the screens. */
 import { businessDay, longDay } from "./support/dates";
 import { linkIn, PASSWORD, unique, waitForEmail } from "./support/api";
-import { expect, expectAccessible, expectToday, logIn, test } from "./support/fixtures";
+import { expect, expectAccessible, expectToday, goTo, logIn, openPage, test } from "./support/fixtures";
 
 test("owner signs up, verifies, and sets the business up", async ({ openBrowser, watch }) => {
   watch.expectFailure("POST", "/auth/refresh", 401); // no session yet: signup, verify and login pages
@@ -14,7 +14,7 @@ test("owner signs up, verifies, and sets the business up", async ({ openBrowser,
   const toast = (text: string) => page.getByText(text, { exact: true }).first();
 
   await test.step("sign up", async () => {
-    await page.goto("/signup");
+    await openPage(page, "/signup");
     await page.getByLabel("Business name").fill(business);
     await page.getByLabel("Email").fill(owner.email);
     await page.getByLabel("Password").fill(owner.password);
@@ -31,8 +31,7 @@ test("owner signs up, verifies, and sets the business up", async ({ openBrowser,
   });
 
   await test.step("log in", async () => {
-    await page.goto("/login");
-    await expect(page.getByRole("button", { name: "Log in" })).toBeVisible();
+    await openPage(page, "/login");
     await expectAccessible(page, "login");
     await logIn(page, owner);
     await expectToday(page);
@@ -41,10 +40,8 @@ test("owner signs up, verifies, and sets the business up", async ({ openBrowser,
     await expectAccessible(page, "dashboard, before setup");
   });
 
-  const nav = page.getByRole("navigation", { name: "Main" });
-
   await test.step("settings", async () => {
-    await nav.getByRole("link", { name: "Settings" }).click();
+    await goTo(page, "Settings");
     await page.getByRole("combobox", { name: "Country" }).fill("indi");
     await page.getByRole("option", { name: /^India / }).click();
     await page.getByRole("button", { name: "Use Asia/Kolkata" }).click();
@@ -54,7 +51,7 @@ test("owner signs up, verifies, and sets the business up", async ({ openBrowser,
   });
 
   await test.step("service", async () => {
-    await nav.getByRole("link", { name: "Services" }).click();
+    await goTo(page, "Services");
     await page.getByRole("button", { name: "Add your first service" }).click();
     const dialog = page.getByRole("dialog", { name: "Add a service" });
     await dialog.getByLabel("Name").fill(service);
@@ -67,7 +64,7 @@ test("owner signs up, verifies, and sets the business up", async ({ openBrowser,
   });
 
   await test.step("staff with a service and weekly hours", async () => {
-    await nav.getByRole("link", { name: "Team" }).click();
+    await goTo(page, "Team");
     await page.getByRole("button", { name: "Add the first person" }).click();
     const dialog = page.getByRole("dialog", { name: "Add a team member" });
     await dialog.getByLabel("Name").fill(stylist);
@@ -93,10 +90,10 @@ test("owner signs up, verifies, and sets the business up", async ({ openBrowser,
   });
 
   await test.step("the booking page offers it", async () => {
-    await nav.getByRole("link", { name: "Settings" }).click();
+    await goTo(page, "Settings");
     const link = await page.getByRole("textbox", { name: "Your booking link" }).inputValue();
     expect(link).toContain("/book/setup-studio-");
-    await page.goto(link);
+    await openPage(page, link);
     await expect(page.getByRole("heading", { name: business })).toBeVisible();
     await page.getByRole("button", { name: service }).click();
     await page.getByRole("radio", { name: longDay(businessDay(3)), exact: true }).click();

@@ -1,4 +1,4 @@
-# Setup on your own machine (Phases 1, 2, 3a and 3b steps 1, 2a and 2b)
+# Setup on your own machine (Phases 1, 2, 3a and 3b steps 1 to 4)
 
 Goal: run PostgreSQL and Redis in Docker, run the API and the email worker on your computer, try signup, login and password reset, set up a business and take a booking through the public booking API, run the Hourloom web app and set the business up in its dashboard, and run the tests.
 
@@ -201,7 +201,7 @@ The tests create their own throwaway database (`platform_test`), so they need th
 $env:TEST_OWNER_URL="postgresql+psycopg://owner:owner_password@localhost:5432/platform_test"
 pytest -q
 ```
-Expected: `525 passed` (about 50 seconds). Lint: `ruff check .`, expected `All checks passed!`. Both tools come from `requirements-dev.txt` (step 4).
+Expected: `559 passed` (about a minute). Lint: `ruff check .`, expected `All checks passed!`. Both tools come from `requirements-dev.txt` (step 4).
 
 ## 9b. Run the web app (Phase 3b)
 The Hourloom web app lives in `frontend/` (Next.js, TypeScript). It talks to the API from step 6, which must be running, and it shows the emails from step 7's worker as links you can open.
@@ -443,6 +443,53 @@ npm run dev -- -H 0.0.0.0
 
 **Checks** in `frontend`: `npm run lint`, `npm run typecheck`, `npm test` (expected `Tests  303 passed`), `npm run build` (lists `/book/[slug]` and `/book/[slug]/manage`), and `npm run api:types` followed by `git status` (no change). In `backend`: `pytest -q` (expected `529 passed`) and `ruff check .`.
 
+## 9f. End-to-end tests (Phase 3b step 4)
+Six journeys in a real browser (Chromium), against the real stack: a migrated database, the API, the email worker and the production build of the web app. One command prepares and starts all of it, and stops it at the end.
+
+You need Docker Desktop running and the venv from step 4. The tests use their own ports (3100 and 8100), database (`platform_e2e`) and Redis database (14), so your development data is safe and `npm run dev` can stay open.
+
+**Once**, in `frontend`:
+```
+docker compose up -d postgres redis
+cd frontend
+npm ci
+npx playwright install chromium
+```
+Expected: Chromium is downloaded to `%LOCALAPPDATA%\ms-playwright` (a few hundred MB; nothing at all if it is there already).
+
+**Run them**, in `frontend`. The venv does not need to be active: the command finds `backend\.venv` itself.
+```
+npm run e2e
+```
+Expected, after about two minutes (most of it is the build):
+```
+> Recreate the end-to-end database
+database platform_e2e recreated and migrated, Redis database emptied
+> Build the web app
+...
+> End-to-end tests
+Running 9 tests using 1 worker
+  9 passed
+```
+Lines starting with `[api]`, `[worker]` or `[web]` are the servers' own output.
+
+**Useful variations** (everything after `--` goes to Playwright):
+```
+npm run e2e -- public-booking              # one file
+npm run e2e -- -g "same slot"              # tests by name
+npm run e2e -- --skip-build                # reuse the last build: only when just the tests changed
+npm run e2e -- --skip-build --ui           # watch and step through the tests
+npm run e2e -- --skip-build --repeat-each=5   # look for flaky tests
+```
+
+**When a test fails**, the terminal names the step and the reason. For the whole story:
+```
+npx playwright show-report
+```
+opens the report with screenshots and a **trace**: every click, request and console line, with the page as it was at that moment. The videos are in `frontend\test-results\<test>\videos`. In CI, open the failed run on GitHub, download the `e2e-failure` artifact at the bottom of the page, unzip it, and run `npx playwright show-report <folder>\playwright-report`.
+
+**Afterwards:** the build in `frontend\.next` now points at the test API on port 8100. `npm run dev` is not affected, but run `npm run build` again before using `npm start`.
+
 ## 10. Run everything in Docker instead
 ```
 Copy-Item .env.example .env
@@ -530,6 +577,14 @@ git push
 | Dashboard: "Your login is not linked to a team member yet" | A staff login sees only its own staff member's bookings; link it (step 9d) until the invite flow exists |
 | Dashboard: calendar columns look shifted by hours | The business timezone is wrong (Settings); every time is shown in the business's zone, never the computer's |
 | Step 9c: `INSERT 0 0` from the membership command | One of the two emails is wrong, or `you@example.com` is not an owner; check the spelling and run it again |
+| E2E: `http://localhost:8100/health/ready is already used` (or 3100) | An earlier run was killed and left its server behind. Find it with `Get-NetTCPConnection -LocalPort 8100 -State Listen \| Select-Object OwningProcess`, check it with `Get-Process -Id <number>`, then `Stop-Process -Id <number>` |
+| E2E: `connection refused` while recreating the database | Docker Desktop or the containers are not running: `docker compose up -d postgres redis` |
+| E2E: `Executable doesn't exist at ...ms-playwright...` | Playwright was installed or updated without its browser: `npx playwright install chromium` |
+| E2E: `refusing to recreate database` or `refusing to empty Redis database 0` | `E2E_OWNER_URL` or `E2E_REDIS_URL` points at something that is not for these tests. The database name must end in `_e2e` |
+| E2E: `Undeclared failed request: GET /... 404` | The page made a request that failed, and the test did not say it would. Usually a real bug; if the journey fails it on purpose, declare it in that test with `watch.expectFailure(method, path, status)` |
+| E2E: `Declared failure never happened` | The test expected a request to fail and it did not: the protection it tests may be gone, or the declaration is out of date |
+| E2E: `CSP violation ... script-src blocked eval` | Something calls `eval` or `new Function`. For zod, import `z` from `@/lib/forms/zod`, not from `zod` |
+| `EMAIL_PROVIDER=test only with ENVIRONMENT=test` | That provider stores working reset links and is for the end-to-end tests only. Use `console` in development, `resend` elsewhere |
 | `ModuleNotFoundError: app` | Run commands from the `backend` folder |
 | `ModuleNotFoundError` for fastapi, redis, jwt... | The venv is not active in this terminal; run `.venv\Scripts\Activate.ps1` |
 | Tests: `password authentication failed` | `TEST_OWNER_URL` is not set in this terminal |

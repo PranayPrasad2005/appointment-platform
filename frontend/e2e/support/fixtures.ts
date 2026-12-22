@@ -78,11 +78,32 @@ export async function expectAccessible(page: Page, name: string): Promise<void> 
 }
 
 /**
+ * Open a page whose form or buttons are in the server's HTML, and wait until
+ * React has taken them over (hydration). Before that a click does nothing and
+ * typed text is lost; a person is too slow to notice, a test is not.
+ */
+export async function openPage(page: Page, url: string): Promise<void> {
+  await page.goto(url);
+  await page.waitForFunction(() => {
+    const control = document.querySelector("main button, main input");
+    return control !== null && Object.keys(control).some((key) => key.startsWith("__reactProps$"));
+  });
+  // The props are attached while rendering; refs and effects follow before the next frames.
+  await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+}
+
+/** Choose a screen in the sidebar and wait for it, so the next step cannot act on the previous one. */
+export async function goTo(page: Page, screen: string): Promise<void> {
+  await page.getByRole("navigation", { name: "Main" }).getByRole("link", { name: screen }).click();
+  await expect(page.getByRole("heading", { level: 1, name: screen })).toBeVisible();
+}
+
+/**
  * Log in through the form. The page first asks for a session with the refresh
  * cookie and gets a 401: each test declares that itself.
  */
 export async function logIn(page: Page, who: Pick<Business, "email" | "password">): Promise<void> {
-  await page.goto("/login");
+  await openPage(page, "/login");
   await page.getByLabel("Email").fill(who.email);
   await page.getByLabel("Password").fill(who.password);
   await page.getByRole("button", { name: "Log in" }).click();

@@ -588,3 +588,70 @@ Every server-side fetch reaches the API from the web server's address. The publi
 5. How do we know a future change will not make `/book` load the refresh code?
 
 Answers: 1) The first attempt's key and body are in sessionStorage. After the reload the flow restores the review step from that body; Confirm sends the same body with the same key, and the API, which stored the key with the booking, returns the existing booking instead of making another. 2) The email tokens are single-use secrets for one action; the manage link is the customer's lasting way back to the booking until it is cancelled or starts, so a reload or a bookmark must keep working. It is still never sent in a URL (fragments stay in the browser; the token goes in POST bodies), and the page sends no Referer. 3) Within 60 seconds: the server's info and services are cached that long per slug, so that every visitor does not count against one shared per-IP limit. 4) The clocks go back during that booking, so its start and end have different offsets (+0100, +0000), and a one-observance `VTIMEZONE` can describe only one; UTC is exact for both. 5) `no-session.test.ts` makes the session modules throw when imported and imports every `/book` module; any new import path to them fails the test.
+
+# How Phase 3b step 4 works (end-to-end tests)
+
+## The idea in one paragraph
+The backend tests prove the rules and the frontend tests prove the screens, each with the other side replaced by a stand-in. Nothing proved that they work **together**: the cookie between two origins, the email link, the CSP on the built pages, the race for a slot between two real browsers. The end-to-end tests (`frontend/e2e`) drive Chromium through whole journeys on the real stack: PostgreSQL, Redis, uvicorn, the email worker, and the **production build** (`next build`, `next start`). They are slow and few on purpose. They check journeys; the details stay in the faster tests.
+
+## How a run works
+1. `npm run e2e` starts `scripts/e2e.mjs`. It calls `backend/scripts/e2e_database.py`, which drops and recreates `platform_e2e`, runs `roles.sql` and `alembic upgrade head` (so the migrations are tested too), and empties Redis database 14.
+2. It runs `next build` with `NEXT_PUBLIC_API_URL=http://localhost:8100`. That value is written into the built files, so the build must know it.
+3. `playwright test` starts the API (8100), the worker and the web app (3100) from `playwright.config.ts`, waits until each is ready, runs the tests one at a time and stops the servers.
+
+Locally and in CI (job `e2e`) this is the same command.
+
+## Files and what each one does
+| File | What it does | Why |
+| --- | --- | --- |
+| `backend/app/email/providers.py` | `TestOutboxProvider`: stores each email in Redis under `test:outbox:<address>` for an hour | The tests read the verify and reset links there. The queue, worker and templates before it are the real ones |
+| `backend/app/config.py` | Refuses `EMAIL_PROVIDER=test` unless `ENVIRONMENT=test`; allows `http://` origins in `test` for `localhost` and `127.0.0.1` only | The outbox holds working reset links. The API and the worker both read the settings on import, so neither starts |
+| `backend/tests/test_test_outbox.py`, `test_cors.py` | Prove both refusals, also by starting the real processes | A guard nobody tests is a comment |
+| `backend/scripts/e2e_database.py` | The empty database | It drops a database, so it refuses names not ending in `_e2e`, and Redis database 0 |
+| `frontend/scripts/e2e.mjs` | `npm run e2e`: database, build, Playwright | One command for people and CI |
+| `frontend/playwright.config.ts` | Servers, time zone, one worker, no retries, traces | See "Decisions" |
+| `e2e/support/env.ts` | Ports, database and Redis addresses | The runner, the servers and the tests cannot disagree |
+| `e2e/support/fixtures.ts` | The `test` every journey imports: clears rate limits, `openBrowser()`, `expectAccessible()`, `openPage()` | The checks apply to every test without being asked for |
+| `e2e/support/watch.ts` | Collects CSP violations, uncaught exceptions, console errors and failed requests | See "What fails a test besides its own checks" |
+| `e2e/support/stores.ts` | Direct Redis and PostgreSQL access: rate-limit keys, outbox, one membership | Only what no screen or endpoint offers |
+| `e2e/support/api.ts` | Creates a verified business with a service, a person and hours through the API | Journey 1 tests that setup through the screens; the others only need it |
+| `e2e/support/dates.ts` | The expected dates and times, worked out separately from the app's own code | A bug in `datetime.ts` must not hide itself |
+| `e2e/guards.spec.ts` | Causes a CSP violation, a console error, an exception and a failed request, and checks each is reported | Otherwise a broken safety net would look like perfect code |
+
+## Why each journey exists
+| Journey | What could break without any other test noticing |
+| --- | --- |
+| 1. Owner signs up, verifies, logs in, sets up settings, a service and a person with hours (`owner-setup`) | The path every customer of ours takes first. It crosses both origins, the queue, the worker and the link in the email, then proves the result can be booked |
+| 2. A customer books on a phone, the owner sees it, the customer cancels with the manage link (`public-booking`) | The product's whole promise. The phone is set to Los Angeles, so a time shown in the device's zone is off by half a day and the test fails |
+| 3. Two customers confirm the same slot (`public-booking`) | Both requests are held in the browsers until both have been sent, so they truly race and the database constraint decides. Exactly one booking exists; the other customer picks a new time without typing again |
+| 4. A password reset ends the old session (`password-reset`) | The old page still holds an unexpired access token. The API must refuse it (`password_changed_at`), then refuse the refresh cookie, and the page must end up at login |
+| 5. Business B opens business A's links (`isolation`) | Row-level security seen from the outside. A opens the same links first, so "not found" cannot just mean a wrong link. The test also searches every API response B received, because data can leak without being shown |
+| 6. A user with two businesses switches (`isolation`) | The query cache is the risk: the first business's rows are in memory when the second one opens. Again both the page and the responses are searched |
+
+## What fails a test besides its own checks
+- **Any CSP violation**, through the browser's `securitypolicyviolation` event, and any uncaught exception. These can never be allowed.
+- **Any console error.** Chromium writes one for every response of 400 or more, and some journeys cause those on purpose, so:
+- **Any failed request the test did not declare** with `watch.expectFailure(method, path, status)`, matched exactly. There is no shared ignore list, not even for the `401` from `/auth/refresh` that every signed-out page load causes: each test says so itself. A declared failure that never happens also fails the test, so declarations cannot outlive their reason.
+- **Serious or critical accessibility problems** (axe) on login, the dashboard, every step of the booking page and the manage page.
+
+## What the first runs found
+- **zod broke our CSP on every page.** zod 4 tries `new Function` once to see whether it may compile validators. The CSP blocked it and zod carried on, so nothing looked wrong, but the browser reported a violation each time. `src/lib/forms/zod.ts` turns the attempt off, and ESLint forbids importing `zod` directly.
+- **The review step's list was invalid.** The Change buttons sat directly in the `<dl>` rows, where only `<dt>` and `<dd>` may be. They are now inside the `<dd>`.
+
+## Decisions to remember
+- **REPLACE WITH THE INVITE FLOW: `addOwnerMembership` in `e2e/support/stores.ts`.** Journey 6 needs a user with two businesses, and the product has no way to create one yet, so the fixture inserts one `memberships` row into the test database (as `app_user`, with the tenant set, so RLS applies). It exists only in the E2E fixtures. Once invites exist, the test must invite the user and accept through the emailed link, and this function must be deleted.
+- **No retries.** A test that passes on the second try is telling us something: a race in the app or in the test. A retry would hide it.
+- **One test at a time.** All requests come from one address, so the tests share the per-IP counters (5 signups an hour), and each test clears `rl:*` before it starts. In parallel they would clear each other's counters. The limits themselves are the production ones.
+- **The refresh cookie stays `Secure`** in the test environment. Chromium treats `http://localhost` as trustworthy and accepts it; Safari's engine does not, one reason to run only Chromium.
+- **Bookings are made three days ahead**, for people who work every day of the week. That stays clear of the lead time (1 hour), the cancellation cutoff (24 hours) and weekends, so the tests pass at any hour of any day.
+- **Every test makes its own businesses with random names**, so tests cannot see each other's data and can run in any order.
+- **Tests wait for hydration** (`openPage`). The server's HTML shows buttons before React has attached to them.
+
+## Check yourself
+1. Why do the tests run on `next build` and not on the dev server?
+2. What stops someone from switching on the test email provider in production, and why does it matter?
+3. In journey 3, why are the two requests held back until both have been sent?
+4. Journey 5 checks that A can open A's links before B tries them. What would the test prove without that?
+5. A test fails with "Declared failure never happened: GET /bookings/... 404". What might have happened?
+
+Answers: 1) The dev server differs where it matters: its CSP allows `eval`, React runs effects twice, and code is compiled on demand. The zod violation, for example, cannot appear in development. 2) `Settings` raises an error unless `ENVIRONMENT=test`, and both the API and the worker load it on import, so they do not start; the outbox keeps working password reset links that anyone with access to Redis could read. 3) Otherwise the first would usually finish before the second starts, and the second would be refused by the ordinary availability check. Overlapping requests test the exclusion constraint. 4) Little: a mistyped link also says "not found". 5) Either B can now read A's booking, a serious leak, or the page no longer asks for it. Both need a look, which is why it fails the test.

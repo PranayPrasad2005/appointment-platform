@@ -4,7 +4,7 @@ import type { Page } from "@playwright/test";
 import { createBooking, createReadyBusiness } from "./support/api";
 import { businessDay } from "./support/dates";
 import { API_URL } from "./support/env";
-import { expect, expectToday, logIn, test } from "./support/fixtures";
+import { expect, expectToday, goTo, logIn, test } from "./support/fixtures";
 import { addOwnerMembership } from "./support/stores";
 
 /** Collects every API response body the page receives from now on: data can leak without being shown. */
@@ -16,8 +16,6 @@ function recordApiBodies(page: Page) {
   });
   return async () => (await Promise.all(bodies)).join("\n");
 }
-
-const goTo = (page: Page, name: string) => page.getByRole("navigation", { name: "Main" }).getByRole("link", { name }).click();
 
 test("business B cannot see business A's bookings, customers or team", async ({ openBrowser, watch }) => {
   const a = await createReadyBusiness("Alpha");
@@ -104,10 +102,7 @@ test("switching business leaves nothing of the first one behind", async ({ openB
     await expect(page.getByRole("heading", { name: "Which business?" })).toBeVisible();
     await page.getByRole("button", { name: first.name }).click();
     await expectToday(page);
-    for (const screen of ["Services", "Team"]) {
-      await goTo(page, screen);
-      await expect(page.getByRole("heading", { level: 1, name: screen })).toBeVisible();
-    }
+    for (const screen of ["Services", "Team"]) await goTo(page, screen);
     await goTo(page, "Bookings");
     await expect(page.getByRole("row", { name: inFirst.customer_name })).toBeVisible();
     await goTo(page, "Customers");

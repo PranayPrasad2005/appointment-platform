@@ -4,13 +4,13 @@ import { devices, type Page } from "@playwright/test";
 import { createReadyBusiness, listBookings, unique, uniquePhone, type ReadyBusiness } from "./support/api";
 import { BUSINESS_ZONE, businessDay, businessInstant, clockIn, longDay } from "./support/dates";
 import { API_URL } from "./support/env";
-import { expect, expectAccessible, expectToday, logIn, test } from "./support/fixtures";
+import { expect, expectAccessible, expectToday, goTo, logIn, openPage, test } from "./support/fixtures";
 
 const PHONE = devices["Pixel 7"]!;
 
 /** From the booking page's first step to "Choose a date and time" with the day chosen. */
 async function chooseDay(page: Page, business: ReadyBusiness, day: string) {
-  await page.goto(`/book/${business.slug}`);
+  await openPage(page, `/book/${business.slug}`);
   await page.getByRole("button", { name: business.service.name }).click();
   await page.getByRole("radio", { name: longDay(day), exact: true }).click();
 }
@@ -40,7 +40,7 @@ test("a customer abroad books on a phone and cancels with the manage link", asyn
   }
 
   await test.step("choose a service, a day and a time", async () => {
-    await phone.goto(`/book/${business.slug}`);
+    await openPage(phone, `/book/${business.slug}`);
     expect(await phone.evaluate(() => Intl.DateTimeFormat().resolvedOptions().timeZone)).toBe(zone);
     expect(deviceTime).not.toBe("10:00 am");
     await expect(phone.getByRole("heading", { name: business.name })).toBeVisible();
@@ -80,7 +80,7 @@ test("a customer abroad books on a phone and cancels with the manage link", asyn
     await logIn(owner, business);
     await expectToday(owner);
     await expectAccessible(owner, "dashboard");
-    await owner.getByRole("navigation", { name: "Main" }).getByRole("link", { name: "Bookings" }).click();
+    await goTo(owner, "Bookings");
     await expect(row).toContainText("Booked");
     await expect(row).toContainText(businessTime);
     await expect(row).toContainText(business.staff.name);

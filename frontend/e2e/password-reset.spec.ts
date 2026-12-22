@@ -1,6 +1,6 @@
 /** Journey 4: a password reset ends every session, and only the new password works afterwards. */
 import { createReadyBusiness, linkIn, waitForEmail } from "./support/api";
-import { expect, expectToday, logIn, test } from "./support/fixtures";
+import { expect, expectToday, logIn, openPage, test } from "./support/fixtures";
 
 test("resetting the password logs out the old session", async ({ openBrowser, watch }) => {
   const business = await createReadyBusiness("Reset");
@@ -13,8 +13,9 @@ test("resetting the password logs out the old session", async ({ openBrowser, wa
 
   const other = await openBrowser();
   await test.step("reset in another browser, through the email", async () => {
-    await other.goto("/login");
+    await openPage(other, "/login");
     await other.getByRole("link", { name: "Forgot your password?" }).click();
+    await expect(other.getByRole("heading", { name: "Forgot your password?" })).toBeVisible();
     await other.getByLabel("Email").fill(business.email);
     await other.getByRole("button", { name: "Send the link" }).click();
     await expect(other.getByRole("heading", { name: "Check your email" })).toBeVisible();
@@ -22,7 +23,7 @@ test("resetting the password logs out the old session", async ({ openBrowser, wa
   const link = linkIn(await waitForEmail(business.email, "Reset your password"), "/reset-password");
 
   async function chooseNewPassword(password: string) {
-    await other.goto(link);
+    await openPage(other, link);
     await other.getByLabel("New password").fill(password);
     await other.getByLabel("Type it again").fill(password);
     await other.getByRole("button", { name: "Save new password" }).click();

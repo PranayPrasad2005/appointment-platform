@@ -10,6 +10,7 @@
     "typecheck": "next typegen && tsc --noEmit",
     "test": "vitest run",
     "test:watch": "vitest",
+    "e2e": "node --disable-warning=MODULE_TYPELESS_PACKAGE_JSON scripts/e2e.mjs",
     "api:types": "node scripts/api-types.mjs"
   },
   "dependencies": {
@@ -24,12 +25,15 @@
     "zod": "^4.6.7"
   },
   "devDependencies": {
+    "@axe-core/playwright": "^4.14.1",
+    "@playwright/test": "^1.66.1",
     "@tailwindcss/turbopack": "4.3.3",
     "@testing-library/dom": "^10.4.2",
     "@testing-library/jest-dom": "^8.0.0",
     "@testing-library/react": "^16.3.3",
     "@testing-library/user-event": "^14.6.15",
     "@types/node": "^24.19.5",
+    "@types/pg": "^8.23.1",
     "@types/react": "^19",
     "@types/react-dom": "^19",
     "@vitejs/plugin-react": "^6.3.1",
@@ -37,6 +41,8 @@
     "eslint-config-next": "16.5.3",
     "jsdom": "^31.3.0",
     "openapi-typescript": "^7.13.0",
+    "pg": "^8.23.1",
+    "redis": "^6.4.0",
     "tailwindcss": "4.3.3",
     "typescript": "^5",
     "vitest": "^5.1.2"

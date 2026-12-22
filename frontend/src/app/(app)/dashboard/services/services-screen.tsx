@@ -280,7 +280,7 @@ function ServiceFields({
   });
 
   return (
-    <form onSubmit={submit} noValidate className="flex flex-col gap-2">
+    <form method="post" onSubmit={submit} noValidate className="flex flex-col gap-2">
       <FormField label="Name" error={errors.name?.message} required>
         {(control_) => <Input {...control_} autoComplete="off" placeholder="Haircut and blow-dry" {...register("name")} />}
       </FormField>

@@ -4,6 +4,7 @@ import { Slot } from "radix-ui";
 import type { ButtonHTMLAttributes, Ref } from "react";
 
 import { cn } from "@/lib/cn";
+import { useHydrated } from "@/lib/use-hydrated";
 
 import { Spinner } from "./spinner";
 
@@ -40,6 +41,11 @@ const variants: Record<Variant, string> = {
 // Disabled looks flat and quiet in every variant; loading keeps its colour.
 const disabledLook = "cursor-not-allowed bg-sunken text-ink-muted";
 
+/**
+ * A submit button stays disabled until React has hydrated the page. Before
+ * that the form has no onSubmit yet, and the browser would send it by itself.
+ * (A disabled submit button also stops Enter in a field from doing so.)
+ */
 export function Button({
   variant = "primary",
   size = "md",
@@ -51,8 +57,10 @@ export function Button({
   type,
   ...props
 }: ButtonProps) {
-  const inactive = Boolean(disabled) || loading;
-  const look = disabled && !loading ? disabledLook : cn(variants[variant], loading && "cursor-progress");
+  const hydrated = useHydrated();
+  const off = Boolean(disabled) || (type === "submit" && !hydrated);
+  const inactive = off || loading;
+  const look = off && !loading ? disabledLook : cn(variants[variant], loading && "cursor-progress");
 
   if (asChild) {
     return (

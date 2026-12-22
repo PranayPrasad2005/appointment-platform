@@ -38,7 +38,7 @@ export function LoginForm() {
   return (
     <>
       <AuthHeading title="Welcome back">Log in to see today&rsquo;s bookings.</AuthHeading>
-      <form onSubmit={form.handleSubmit(onSubmit)} noValidate className="flex flex-col gap-3">
+      <form method="post" onSubmit={form.handleSubmit(onSubmit)} noValidate className="flex flex-col gap-3">
         <FormField label="Email" error={errors.email?.message}>
           {(control) => <Input type="email" autoComplete="email" inputMode="email" {...control} {...form.register("email")} />}
         </FormField>

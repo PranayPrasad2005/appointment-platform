@@ -444,7 +444,7 @@ npm run dev -- -H 0.0.0.0
 **Checks** in `frontend`: `npm run lint`, `npm run typecheck`, `npm test` (expected `Tests  303 passed`), `npm run build` (lists `/book/[slug]` and `/book/[slug]/manage`), and `npm run api:types` followed by `git status` (no change). In `backend`: `pytest -q` (expected `529 passed`) and `ruff check .`.
 
 ## 9f. End-to-end tests (Phase 3b step 4)
-Six journeys in a real browser (Chromium), against the real stack: a migrated database, the API, the email worker and the production build of the web app. One command prepares and starts all of it, and stops it at the end.
+Six journeys, and tests of forms before JavaScript has loaded, in a real browser (Chromium) against the real stack: a migrated database, the API, the email worker and the production build of the web app. One command prepares and starts all of it, and stops it at the end.
 
 You need Docker Desktop running and the venv from step 4. The tests use their own ports (3100 and 8100), database (`platform_e2e`) and Redis database (14), so your development data is safe and `npm run dev` can stay open.
 
@@ -468,8 +468,8 @@ database platform_e2e recreated and migrated, Redis database emptied
 > Build the web app
 ...
 > End-to-end tests
-Running 9 tests using 1 worker
-  9 passed
+Running 12 tests using 1 worker
+  12 passed
 ```
 Lines starting with `[api]`, `[worker]` or `[web]` are the servers' own output.
 

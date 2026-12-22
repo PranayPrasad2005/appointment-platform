@@ -555,7 +555,7 @@ Customers now book without an account at `/book/<slug>`: choose a service, a per
 2. `POST /public/{slug}/bookings` with `Idempotency-Key`. The API stores the key in the booking's transaction, so a retry with that key returns the first booking (`Idempotent-Replayed: true`) with a fresh manage link.
 3. Success clears the store. A network error keeps it: pressing Confirm again, **or reloading the page**, reuses the key. After a reload the flow rebuilds the review step from the saved body (`restoredState`), and `bookingBody` serialises it identically, so the key matches.
 4. `503 try_again`: the submitter waits `Retry-After` and retries with the same key, up to three times ("busy, trying again").
-5. `409 slot_taken`/`slot_unavailable`: availability is refetched, the flow returns to the time step with a note, and service, person and details stay. Another time is another body, so another key.
+5. `409 slot_taken`/`slot_unavailable`: the cached times are dropped and fetched again, the flow returns to the time step **on the same day** with a note, and service, person and details stay (`lostTime` in `flow.ts` remembers the day). If that day is now full, the page says "No times left on ..." and the customer picks another; it never moves them to another day unasked. Another time is another body, so another key.
 6. `429`: "Too many attempts. Try again in N seconds", counting down, Confirm disabled. `422 invalid_phone` (or any field error) returns to the details step with the message on the field. `404 not_found` (switched off meanwhile) shows the unavailable page.
 
 **Add to calendar.** `buildIcs` writes `DTSTART;TZID=Asia/Kolkata:20261222T100000`: the business's wall time and zone. An iCalendar file that names a TZID must describe it in a `VTIMEZONE`, which normally lists every daylight-saving rule of the zone; the browser has no rule database, only Intl's offset at an instant. So the file has a one-observance `VTIMEZONE` with the offset in force at the booking (`+0530`; London `+0100` in July, `+0000` in January), which is exact for this event. If the clocks change *during* the booking, the file uses UTC times (`…Z`) instead, which are always right. Lines are CRLF-terminated, text is escaped and long lines folded at 75 bytes without splitting a character. The manage link is **not** in the file: calendars sync to other services and get shared, and anyone with the link can cancel.
@@ -618,6 +618,13 @@ Locally and in CI (job `e2e`) this is the same command.
 | `e2e/support/dates.ts` | The expected dates and times, worked out separately from the app's own code | A bug in `datetime.ts` must not hide itself |
 | `e2e/guards.spec.ts` | Causes a CSP violation, a console error, an exception and a failed request, and checks each is reported | Otherwise a broken safety net would look like perfect code |
 
+## Forms before React has loaded
+The server's HTML shows a form before React has attached `onSubmit` to it. On a slow connection someone can submit in that moment, and then the browser sends the form by itself. Without a `method` that is a GET: `/login?email=...&password=...`, kept in the history and in server logs. Two defences:
+- Every `<form>` has `method="post"` (ESLint refuses one without it), so fields travel in the body whatever submits the form.
+- `Button type="submit"` is disabled until `useHydrated()` is true (`src/lib/use-hydrated.ts`). A disabled submit button also stops Enter from submitting.
+
+`e2e/before-hydration.spec.ts` turns JavaScript off, fills in the login form, checks that neither the button nor Enter sends it, and then submits it natively to test the second defence alone. No value may appear in the address, the tab's history (read through Chrome's DevTools protocol) or any request's address. The booking details form is never in the server's HTML: it appears only after three choices that need React. So the test checks that no fields exist without JavaScript, and submits the real details form natively in a normal page.
+
 ## Why each journey exists
 | Journey | What could break without any other test noticing |
 | --- | --- |
@@ -636,6 +643,8 @@ Locally and in CI (job `e2e`) this is the same command.
 
 ## What the first runs found
 - **zod broke our CSP on every page.** zod 4 tries `new Function` once to see whether it may compile validators. The CSP blocked it and zod carried on, so nothing looked wrong, but the browser reported a violation each time. `src/lib/forms/zod.ts` turns the attempt off, and ESLint forbids importing `zod` directly.
+- **Passwords could end up in the URL.** See "Forms before React has loaded". The tests' need to wait for hydration raised the question of what a person who does not wait would see.
+- **A slot conflict moved the customer to another day.** They kept their details but landed on the first open day; now they stay on the day they chose.
 - **The review step's list was invalid.** The Change buttons sat directly in the `<dl>` rows, where only `<dt>` and `<dd>` may be. They are now inside the `<dd>`.
 
 ## Decisions to remember

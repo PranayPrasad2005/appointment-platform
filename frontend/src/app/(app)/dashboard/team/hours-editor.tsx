@@ -61,7 +61,7 @@ export function HoursEditor({ staffId, hours, timezone, readOnly }: { staffId: s
   }
 
   return (
-    <form onSubmit={submit} noValidate className="flex flex-col gap-2">
+    <form method="post" onSubmit={submit} noValidate className="flex flex-col gap-2">
       <p className="text-sm text-ink-muted">Local times in {timezone}. Add a second interval for a break or a split shift.</p>
       <fieldset disabled={readOnly} className="contents">
         <ol className="flex flex-col border-y border-rule">

@@ -174,7 +174,7 @@ function BookingForm({
   });
 
   return (
-    <form onSubmit={onSubmit} noValidate className="flex max-w-[44rem] flex-col gap-3">
+    <form method="post" onSubmit={onSubmit} noValidate className="flex max-w-[44rem] flex-col gap-3">
       <Section id="customer" title="Customer">
         {mine ? (
           <NewCustomerFields form={form} />

@@ -44,7 +44,7 @@ export function ForgotPasswordForm() {
   return (
     <>
       <AuthHeading title="Forgot your password?">Enter your email and we will send you a link to choose a new one.</AuthHeading>
-      <form onSubmit={form.handleSubmit(onSubmit)} noValidate className="flex flex-col gap-3">
+      <form method="post" onSubmit={form.handleSubmit(onSubmit)} noValidate className="flex flex-col gap-3">
         <FormField label="Email" error={errors.email?.message}>
           {(control) => <Input type="email" autoComplete="email" inputMode="email" {...control} {...form.register("email")} />}
         </FormField>

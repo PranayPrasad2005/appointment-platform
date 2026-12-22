@@ -120,7 +120,7 @@ function SettingsForm({ settings, options, readOnly }: { settings: BookingSettin
   });
 
   return (
-    <form onSubmit={submit} noValidate className="flex flex-col gap-4">
+    <form method="post" onSubmit={submit} noValidate className="flex flex-col gap-4">
       <fieldset disabled={readOnly} className="contents">
         <Section id="place" title="Where you are" description="Dates and times everywhere in Hourloom use this timezone, whatever your phone is set to.">
           <div className="grid gap-2 sm:grid-cols-2">

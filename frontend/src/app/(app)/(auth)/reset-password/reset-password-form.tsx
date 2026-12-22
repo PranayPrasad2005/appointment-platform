@@ -74,7 +74,7 @@ export function ResetPasswordForm() {
   return (
     <>
       <AuthHeading title="Choose a new password">This logs you out on every device.</AuthHeading>
-      <form onSubmit={form.handleSubmit(onSubmit)} noValidate className="flex flex-col gap-3">
+      <form method="post" onSubmit={form.handleSubmit(onSubmit)} noValidate className="flex flex-col gap-3">
         <FormField label="New password" hint="At least 10 characters." error={errors.password?.message}>
           {(control) => <Input type="password" autoComplete="new-password" {...control} {...form.register("password")} />}
         </FormField>

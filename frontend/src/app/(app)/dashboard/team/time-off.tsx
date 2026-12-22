@@ -178,7 +178,7 @@ function TimeOffForm({
   });
 
   return (
-    <form onSubmit={submit} noValidate className="flex flex-col gap-2">
+    <form method="post" onSubmit={submit} noValidate className="flex flex-col gap-2">
       <Controller
         control={control}
         name="allDay"

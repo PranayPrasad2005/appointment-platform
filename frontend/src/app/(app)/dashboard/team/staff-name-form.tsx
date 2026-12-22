@@ -37,7 +37,7 @@ export function StaffNameForm({
   });
 
   return (
-    <form onSubmit={submit} noValidate className="flex flex-col gap-2">
+    <form method="post" onSubmit={submit} noValidate className="flex flex-col gap-2">
       <FormField label="Name" hint="Customers see it when they choose who to book with." error={formState.errors.name?.message} required>
         {(c) => <Input {...c} autoComplete="off" placeholder="Asha" {...register("name")} />}
       </FormField>

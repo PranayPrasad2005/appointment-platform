@@ -52,6 +52,7 @@ Current state: Phase 1 (foundation), Phase 2 (auth and email, migrations 0002-00
 - Query keys start with `tenantKey(me.tenant.id, ...)`; the session clears the cache on every login, business switch and logout. Inside `/dashboard`, get the session with `useMe()` and the role with `useCan()` (`src/lib/session/me.tsx`); use the hooks in `src/lib/api/hooks/`.
 - Dates and times only through `src/lib/format/datetime.ts` with the business's `timezone` (never the device's); money only through `src/lib/format/money.ts` (minor units, en-IN, no float arithmetic).
 - `cn()` does not merge Tailwind classes: never pass a class that conflicts with a component's own (e.g. `px-1` to Button).
+- Every `<form>` has `method="post"` (ESLint checks it), and submits through `Button type="submit"`, which stays disabled until hydration: a native submit must never put fields in the URL.
 - Forms: react-hook-form with a zod schema, and `applyServerErrors(form, error)` for server errors.
 - Tokens from emails arrive in the URL fragment (`#token=`); read them with `useFragmentToken()` and send them only in POST bodies.
 - Public pages (`src/app/book/`) load no session code: call the API through `publicApi` (`src/lib/api/public-client.ts`) + `unwrap()` (`src/lib/api/unwrap.ts`), use `PublicProviders`, query keys start with `["public", slug]`; `no-session.test.ts` enforces it. Session pages live in the `src/app/(app)/` route group. The manage token (`#t=`) stays in the address bar and goes only in POST bodies.

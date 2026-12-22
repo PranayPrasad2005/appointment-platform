@@ -87,3 +87,36 @@ def test_unsafe_or_malformed_origins_are_refused(origins, environment):
                                                       "resend_api_key": "k"}
     with pytest.raises(ValidationError):
         Settings(environment=environment, cors_origins=origins, **extra)
+
+
+TEST_ENV = {"environment": "test", "jwt_secret": "x" * 40, "email_provider": "test"}
+
+
+@pytest.mark.parametrize("origin", ["http://localhost:3100", "http://127.0.0.1:3100"])
+def test_plain_http_loopback_is_allowed_in_test(origin):
+    assert Settings(cors_origins=[origin], **TEST_ENV).cors_origins == [origin]
+
+
+@pytest.mark.parametrize("origin", [
+    "http://app.hourloom.in",
+    "http://192.168.1.20:3100",  # this network is not this machine
+    "http://0.0.0.0:3100",
+    "http://localhost.evil.example:3100",
+    "http://127.0.0.1.evil.example",
+    "http://localhost@evil.example",
+])
+def test_plain_http_beyond_loopback_is_refused_in_test(origin):
+    with pytest.raises(ValidationError):
+        Settings(cors_origins=[origin], **TEST_ENV)
+
+
+@pytest.mark.parametrize("environment", ["production", "staging", "Test", "testing"])
+@pytest.mark.parametrize("origin", ["http://localhost:3100", "http://127.0.0.1:3100"])
+def test_plain_http_loopback_is_refused_outside_test_and_development(environment, origin):
+    with pytest.raises(ValidationError, match="must use https"):
+        Settings(environment=environment, cors_origins=[origin], jwt_secret="x" * 40, email_provider="resend",
+                 resend_api_key="k")
+
+
+def test_no_origin_is_allowed_by_default_in_test():
+    assert Settings(**TEST_ENV).cors_origins == []

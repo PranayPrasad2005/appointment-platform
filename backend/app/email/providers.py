@@ -4,6 +4,7 @@ The worker only knows the interface. A provider either returns the provider's
 message id, or raises TransientEmailError (try again later) or
 PermanentEmailError (retrying cannot help: dead-letter it).
 """
+import json
 import logging
 import uuid
 from dataclasses import dataclass
@@ -12,6 +13,7 @@ from typing import Protocol
 import httpx2
 
 from ..config import settings
+from ..queue import redis_client
 
 log = logging.getLogger(__name__)
 
@@ -109,7 +111,36 @@ class ResendProvider:
         return str(body)[:500]
 
 
+class TestOutboxProvider:
+    """End-to-end tests: keeps each email in Redis, where the tests read it.
+
+    One list per recipient, oldest first, for an hour. The messages hold working
+    verify and reset links, so this provider must never run anywhere real:
+    Settings refuses EMAIL_PROVIDER=test unless ENVIRONMENT=test (the process
+    does not start), and the constructor checks again.
+    """
+
+    __test__ = False  # not a pytest class, despite the name
+    name = "test"
+    KEY_PREFIX = "test:outbox:"
+    TTL = 3600
+
+    def __init__(self) -> None:
+        if settings.environment != "test":
+            raise RuntimeError("the test email provider needs ENVIRONMENT=test")
+
+    def send(self, message: EmailMessage) -> str:
+        key = self.KEY_PREFIX + message.to.lower()
+        pipe = redis_client().pipeline()
+        pipe.rpush(key, json.dumps({"to": message.to, "subject": message.subject, "text": message.text}))
+        pipe.expire(key, self.TTL)
+        pipe.execute()
+        return f"test-{uuid.uuid4()}"
+
+
 def provider_from_settings() -> EmailProvider:
+    if settings.email_provider == "test":
+        return TestOutboxProvider()
     if settings.email_provider == "resend":
         return ResendProvider(settings.resend_api_key, settings.email_from)
     return ConsoleProvider()

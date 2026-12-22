@@ -3,6 +3,10 @@ from urllib.parse import urlsplit
 from pydantic import model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+# Hosts that are always this machine. "localhost.evil.example" is not one of them:
+# the whole hostname is compared.
+LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1"})
+
 DEV_JWT_SECRET = "dev-only-insecure-jwt-secret-change-me-0123456789"
 
 
@@ -28,7 +32,9 @@ class Settings(BaseSettings):
     reset_token_minutes: int = 30
     verify_token_hours: int = 48
 
-    # Email: "console" prints messages (development); "resend" sends them.
+    # Email: "console" prints messages (development); "resend" sends them;
+    # "test" keeps them in Redis for the end-to-end tests to read, links included,
+    # so it is refused unless ENVIRONMENT=test.
     email_provider: str = "console"
     resend_api_key: str = ""
     email_from: str = "Appointment Platform <no-reply@localhost>"
@@ -39,8 +45,10 @@ class Settings(BaseSettings):
             raise ValueError("JWT_SECRET must be set outside development")
         if len(self.jwt_secret.encode()) < 32:
             raise ValueError("JWT_SECRET must be at least 32 bytes")
-        if self.email_provider not in ("console", "resend"):
+        if self.email_provider not in ("console", "resend", "test"):
             raise ValueError("EMAIL_PROVIDER must be console or resend")
+        if self.email_provider == "test" and self.environment != "test":
+            raise ValueError("EMAIL_PROVIDER=test only with ENVIRONMENT=test: it stores verify and reset links")
         if self.email_provider == "console" and self.environment != "development":
             raise ValueError("EMAIL_PROVIDER=console only in development: emails would never be sent")
         if self.email_provider == "resend" and not self.resend_api_key:
@@ -61,7 +69,9 @@ def _check_origin(origin: str, environment: str) -> None:
         raise ValueError(f"CORS origin {origin!r} must look like https://app.example.com")
     if origin != f"{parts.scheme}://{parts.netloc}" or parts.username or parts.password:
         raise ValueError(f"CORS origin {origin!r} must have no path, query or trailing slash")
-    if parts.scheme == "http" and environment != "development":
+    # Plain http: local development, and the end-to-end tests on this machine only.
+    http_allowed = environment == "development" or (environment == "test" and parts.hostname in LOOPBACK_HOSTS)
+    if parts.scheme == "http" and not http_allowed:
         raise ValueError(f"CORS origin {origin!r} must use https outside development")
 
 

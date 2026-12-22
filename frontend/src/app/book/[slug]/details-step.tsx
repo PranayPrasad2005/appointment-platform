@@ -56,7 +56,7 @@ export function DetailsStep({
   const country = info.country_code ? countryName(info.country_code) : null;
 
   return (
-    <form noValidate onSubmit={handleSubmit((values) => onSubmit(detailsSchema.parse(values)))} className="flex flex-col gap-2">
+    <form method="post" noValidate onSubmit={handleSubmit((values) => onSubmit(detailsSchema.parse(values)))} className="flex flex-col gap-2">
       <BackButton onClick={onBack} />
       <StepHeading focus={focus}>Your details</StepHeading>
       <p className="text-sm text-ink-muted">The business uses these to confirm or change your booking.</p>

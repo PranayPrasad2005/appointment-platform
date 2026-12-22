@@ -152,7 +152,7 @@ function AddCustomer({ open, onOpenChange, onDone }: { open: boolean; onOpenChan
           </>
         }
       >
-        <form id="add-customer" onSubmit={submit} noValidate className="flex flex-col gap-2">
+        <form method="post" id="add-customer" onSubmit={submit} noValidate className="flex flex-col gap-2">
           <CustomerFields
             form={form}
             duplicateOf={duplicateOf}
@@ -265,7 +265,7 @@ function EditCustomer({ customer, onDone, onOpenDuplicate }: { customer: Custome
   });
 
   return (
-    <form onSubmit={submit} noValidate className="flex flex-col gap-2">
+    <form method="post" onSubmit={submit} noValidate className="flex flex-col gap-2">
       <CustomerFields form={form} duplicateOf={duplicateOf} onOpenDuplicate={onOpenDuplicate} />
       {form.formState.errors.root?.server && <Notice tone="danger">{form.formState.errors.root.server.message}</Notice>}
       <div className="flex gap-1">

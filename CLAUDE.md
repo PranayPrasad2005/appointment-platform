@@ -2,7 +2,7 @@
 
 Multi-tenant appointment and customer-engagement platform: web dashboard, WhatsApp chat and voice agents, n8n workflows, email.
 Full design: `docs/design.md` (read the relevant section before starting a phase). Build order: the 8 phases in its roadmap.
-Current state: Phase 1 (foundation), Phase 2 (auth and email, migrations 0002-0006) and Phase 3a (booking engine backend, migrations 0007-0012) done. Phase 3b (Next.js dashboard and public booking pages) in progress: step 1 (frontend foundation in `frontend/`, product name Hourloom), step 2a (app shell; settings, services and team screens; business switcher), step 2b (Today, calendar, bookings with drawer, new booking, customers) and step 3 (public booking pages `/book/[slug]` and `/book/[slug]/manage`) done; next, the invite flow and members list.
+Current state: Phase 1 (foundation), Phase 2 (auth and email, migrations 0002-0006) and Phase 3a (booking engine backend, migrations 0007-0012) done. Phase 3b (Next.js dashboard and public booking pages) in progress: step 1 (frontend foundation in `frontend/`, product name Hourloom), step 2a (app shell; settings, services and team screens; business switcher), step 2b (Today, calendar, bookings with drawer, new booking, customers), step 3 (public booking pages `/book/[slug]` and `/book/[slug]/manage`) and step 4 (Playwright end-to-end tests in `frontend/e2e`) done; next, the invite flow and members list.
 
 ## Stack
 - Backend: Python 3.12, FastAPI, SQLAlchemy 2, Alembic, PostgreSQL 16 with row-level security, Redis. Modular monolith in `backend/app`.
@@ -17,7 +17,8 @@ Current state: Phase 1 (foundation), Phase 2 (auth and email, migrations 0002-00
 - Tests: `cd backend && pytest -q` (needs `TEST_OWNER_URL=postgresql+psycopg://owner:owner_password@localhost:5432/platform_test` and Redis; tests use Redis DB 15, override with `TEST_REDIS_URL`). One test: `pytest -q tests/test_recovery.py -k concurrent`
 - Lint: `cd backend && ruff check .` (rules in `backend/ruff.toml`; the Ruff version is pinned in `requirements-dev.txt`)
 - Frontend (in `frontend`): `npm ci`, `npm run dev` (http://localhost:3000, API on :8000), `npm run lint`, `npm run typecheck`, `npm test` (Vitest), `npm run build`, `npm run api:types` (regenerates `openapi.json` and `src/lib/api/schema.d.ts` from the backend; commit both).
-- CI: `.github/workflows/ci.yml` runs lint, pytest against pgvector/pg16 and redis:7 services (tests use Redis DB 15), a Docker build of `backend/`, the frontend (lint, typecheck, test, build) and an `api-types` check that the generated types are current, on pushes to main and on PRs.
+- End-to-end: `npm run e2e` in `frontend` (Docker databases running; own ports 3100/8100, database `platform_e2e`, Redis DB 14; recreates the database, builds, starts API, worker and web app). One file: `npm run e2e -- isolation`; `--skip-build` when only tests changed.
+- CI: `.github/workflows/ci.yml` runs lint, pytest against pgvector/pg16 and redis:7 services (tests use Redis DB 15), a Docker build of `backend/`, the frontend (lint, typecheck, test, build), the end-to-end tests (`e2e`, artifacts on failure) and an `api-types` check that the generated types are current, on pushes to main and on PRs.
 
 ## Architecture (backend/app)
 - `db.py`: `scoped_session(tenant_id, user_id)` sets `app.tenant_id` / `app.user_id` for one transaction; `tenant_session`, `user_session`, `set_tenant`, `set_user` build on it.
@@ -25,7 +26,7 @@ Current state: Phase 1 (foundation), Phase 2 (auth and email, migrations 0002-00
 - Tokens: access and selection tokens are HS256 JWTs (`auth/tokens.py`, float `iat`); refresh, reset and verification tokens are opaque, stored as SHA-256. The refresh token lives only in an HttpOnly cookie on path `/auth`.
 - `booking/`: `service.py` holds every booking rule (create with idempotency and a SAVEPOINT per staff attempt, cancel, status, manage links, listing); `availability.py` computes slots (local hours to UTC per date with `zoneinfo`); `customers.py`, `phones.py` (E.164 via `phonenumbers`), `outbox.py`, `catalog.py` (setup writes), `options.py` (timezones, countries and currencies for `GET /booking-settings/options`), `errors.py` (`BookingError` with status and `code`, turned into JSON in `main.py`). Routes: `setup_routes.py`, `customer_routes.py`, `routes.py` (dashboard; staff role limited to their own bookings), `public_routes.py` (`/public/{slug}`, no login), limits in `limits.py`. The double-booking guard is the `bookings_no_overlap` exclusion constraint.
 - `net.py`: `client_ip`, the proxy-aware client address used by every per-IP rate limit.
-- `queue.py` + `email/`: API code enqueues jobs (`email/jobs.py`) after its transaction commits; `email/worker.py` renders `email/templates/*` and sends through an `EmailProvider` (`console` or `resend`), with retries, a dead-letter list and an `auth_email_log` row per job. Job kinds: `email` and `password_reset_requested`.
+- `queue.py` + `email/`: API code enqueues jobs (`email/jobs.py`) after its transaction commits; `email/worker.py` renders `email/templates/*` and sends through an `EmailProvider` (`console`, `resend`, or `test`, which stores emails in Redis for the E2E tests and is refused unless `ENVIRONMENT=test`), with retries, a dead-letter list and an `auth_email_log` row per job. Job kinds: `email` and `password_reset_requested`.
 
 ## Rules
 - All tenant data access goes through `tenant_session()` in `app/db.py` (which also sets `app.user_id` when given); user-only work with no tenant (signup, reset) uses `user_session()`. The app connects as `app_user`, never as the owner or a superuser.
@@ -51,9 +52,12 @@ Current state: Phase 1 (foundation), Phase 2 (auth and email, migrations 0002-00
 - Query keys start with `tenantKey(me.tenant.id, ...)`; the session clears the cache on every login, business switch and logout. Inside `/dashboard`, get the session with `useMe()` and the role with `useCan()` (`src/lib/session/me.tsx`); use the hooks in `src/lib/api/hooks/`.
 - Dates and times only through `src/lib/format/datetime.ts` with the business's `timezone` (never the device's); money only through `src/lib/format/money.ts` (minor units, en-IN, no float arithmetic).
 - `cn()` does not merge Tailwind classes: never pass a class that conflicts with a component's own (e.g. `px-1` to Button).
+- Every `<form>` has `method="post"` (ESLint checks it), and submits through `Button type="submit"`, which stays disabled until hydration: a native submit must never put fields in the URL.
 - Forms: react-hook-form with a zod schema, and `applyServerErrors(form, error)` for server errors.
 - Tokens from emails arrive in the URL fragment (`#token=`); read them with `useFragmentToken()` and send them only in POST bodies.
 - Public pages (`src/app/book/`) load no session code: call the API through `publicApi` (`src/lib/api/public-client.ts`) + `unwrap()` (`src/lib/api/unwrap.ts`), use `PublicProviders`, query keys start with `["public", slug]`; `no-session.test.ts` enforces it. Session pages live in the `src/app/(app)/` route group. The manage token (`#t=`) stays in the address bar and goes only in POST bodies.
+- Import `z` from `@/lib/forms/zod`, never from `zod` (its `new Function` probe violates the CSP).
+- E2E tests import `test` from `e2e/support/fixtures.ts`; a request that fails on purpose is declared in that test with `watch.expectFailure(method, path, status)`, never in a shared list; no retries. `addOwnerMembership` is temporary: replace it when the invite flow exists.
 - No inline `<script>`: the CSP nonce (`src/proxy.ts`) blocks it. After changing the API, run `npm run api:types`.
 
 ## For each phase, also deliver

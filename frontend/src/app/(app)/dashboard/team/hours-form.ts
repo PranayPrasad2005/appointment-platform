@@ -4,7 +4,7 @@
  * checks as the API (end after start, no overlaps on a day), so problems show
  * while the owner types and Save waits until they are fixed.
  */
-import { z } from "zod";
+import { z } from "@/lib/forms/zod";
 
 import type { HoursInterval } from "@/lib/api/types";
 import { dayProblems, fromIntervals, problemText, toHHMMSS, WEEKDAYS } from "@/lib/hours/week";

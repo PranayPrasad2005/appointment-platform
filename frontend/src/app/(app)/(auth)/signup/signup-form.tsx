@@ -52,7 +52,7 @@ export function SignupForm() {
   return (
     <>
       <AuthHeading title="Create your Hourloom">Set up your business in a minute. You can add services and staff next.</AuthHeading>
-      <form onSubmit={form.handleSubmit(onSubmit)} noValidate className="flex flex-col gap-3">
+      <form method="post" onSubmit={form.handleSubmit(onSubmit)} noValidate className="flex flex-col gap-3">
         <FormField label="Business name" hint="As customers know it, e.g. Tanishq Hair Studio." error={errors.business_name?.message}>
           {(control) => <Input autoComplete="organization" {...control} {...form.register("business_name")} />}
         </FormField>

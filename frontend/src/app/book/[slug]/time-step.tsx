@@ -30,6 +30,7 @@ export function TimeStep({
   service,
   staffId,
   selected,
+  lost,
   notice,
   focus,
   onChoose,
@@ -41,6 +42,8 @@ export function TimeStep({
   service: PublicService;
   staffId: string | null;
   selected: ChosenTime | null;
+  /** The time someone else just booked: open on its day. */
+  lost: ChosenTime | null;
   notice: string | null;
   focus: boolean;
   onChoose: (time: ChosenTime) => void;
@@ -50,7 +53,8 @@ export function TimeStep({
   const tz = info.timezone;
   const today = useMemo(() => todayKey(tz), [tz]);
   const lastDay = lastBookableDay(today, info.booking_horizon_days);
-  const selectedDate = selected ? localDateKey(selected.start_at, tz) : null;
+  const returnTo = selected ?? lost;
+  const selectedDate = returnTo ? localDateKey(returnTo.start_at, tz) : null;
   const [windowStart, setWindowStart] = useState(() => {
     // Coming back to this step: open the window that holds the chosen day.
     if (!selectedDate || selectedDate < today) return today;
@@ -71,7 +75,9 @@ export function TimeStep({
   const byDate = useMemo(() => slotsByDate(query.data?.slots ?? []), [query.data]);
   const dates = datesOf(range);
   const firstOpen = dates.find((date) => byDate.get(date)?.length);
-  const activeDate = chosenDate && byDate.get(chosenDate)?.length ? chosenDate : (firstOpen ?? null);
+  // The day of the lost time has no times left. Say so rather than moving to another day unasked.
+  const fullDay = lost && chosenDate && chosenDate === selectedDate && !byDate.get(chosenDate)?.length ? chosenDate : null;
+  const activeDate = fullDay ? null : chosenDate && byDate.get(chosenDate)?.length ? chosenDate : (firstOpen ?? null);
   const daySlots = activeDate ? (byDate.get(activeDate) ?? []) : [];
 
   function move(windowFrom: string) {
@@ -99,6 +105,9 @@ export function TimeStep({
       ) : (
         <>
           <DayStrip dates={dates} byDate={byDate} active={activeDate} onChoose={setChosenDate} />
+          {firstOpen && fullDay && (
+            <EmptyState title={`No times left on ${formatWallLongDay(fullDay)}`}>Please pick another day.</EmptyState>
+          )}
           {!firstOpen && (
             <EmptyState title="No open times in these two weeks">
               {later ? "Try later dates." : "Please contact the business to find a time."}
@@ -191,10 +200,11 @@ function DayStrip({
 }) {
   const refs = useRef(new Map<string, HTMLButtonElement>());
   const open = dates.filter((date) => byDate.get(date)?.length);
+  const tabStop = active ?? open[0]; // with no day chosen, Tab still reaches the group
 
   function onKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    if (!active || !open.length) return;
-    const index = open.indexOf(active);
+    if (!open.length) return;
+    const index = active ? open.indexOf(active) : -1;
     const target =
       event.key === "ArrowRight" || event.key === "ArrowDown"
         ? open[Math.min(index + 1, open.length - 1)]
@@ -235,7 +245,7 @@ function DayStrip({
             aria-checked={isActive}
             aria-label={`${formatWallLongDay(date)}${count ? "" : ", no open times"}`}
             disabled={!count}
-            tabIndex={isActive ? 0 : -1}
+            tabIndex={date === tabStop ? 0 : -1}
             onClick={() => onChoose(date)}
             className={cn(
               "flex h-9 w-7 shrink-0 snap-start flex-col items-center justify-center rounded-md border",

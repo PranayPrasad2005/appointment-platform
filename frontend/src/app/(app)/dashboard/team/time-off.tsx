@@ -3,7 +3,7 @@
 import { zodResolver } from "@hookform/resolvers/zod";
 import { useState } from "react";
 import { Controller, useForm, useWatch } from "react-hook-form";
-import { z } from "zod";
+import { z } from "@/lib/forms/zod";
 
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
@@ -178,7 +178,7 @@ function TimeOffForm({
   });
 
   return (
-    <form onSubmit={submit} noValidate className="flex flex-col gap-2">
+    <form method="post" onSubmit={submit} noValidate className="flex flex-col gap-2">
       <Controller
         control={control}
         name="allDay"

@@ -1,4 +1,5 @@
 import { render, screen } from "@testing-library/react";
+import { renderToString } from "react-dom/server";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
@@ -29,6 +30,13 @@ describe("Button", () => {
     const button = screen.getByRole("button", { name: "Save" });
     expect(button).toBeDisabled();
     expect(button).not.toHaveAttribute("aria-busy");
+  });
+
+  it("submit is disabled in the server's HTML and enabled in the browser; other buttons are not touched", () => {
+    expect(renderToString(<Button type="submit">Log in</Button>)).toContain("disabled");
+    expect(renderToString(<Button>Open</Button>)).not.toContain('disabled=""');
+    render(<Button type="submit">Log in</Button>);
+    expect(screen.getByRole("button", { name: "Log in" })).toBeEnabled();
   });
 
   it("renders its child with asChild", () => {

@@ -96,6 +96,67 @@ jobs:
       # next/font downloads the fonts here, at build time; the app serves them itself.
       - run: npm run build
 
+  # The journeys in frontend/e2e, in a real browser against the real stack:
+  # migrated database, uvicorn, the email worker and the production build.
+  # `npm run e2e` does all of it, exactly as on a developer's machine.
+  e2e:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    services:
+      postgres:
+        image: pgvector/pgvector:pg16
+        env:
+          POSTGRES_USER: owner
+          POSTGRES_PASSWORD: owner_password
+          POSTGRES_DB: platform
+        ports: ["5432:5432"]
+        options: >-
+          --health-cmd "pg_isready -U owner -d platform"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+      redis:
+        image: redis:7
+        ports: ["6379:6379"]
+        options: >-
+          --health-cmd "redis-cli ping"
+          --health-interval 5s
+          --health-timeout 5s
+          --health-retries 10
+    defaults:
+      run:
+        working-directory: frontend
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+          cache: pip
+          cache-dependency-path: backend/requirements*.txt
+      - run: pip install -r ../backend/requirements.txt
+      - uses: actions/setup-node@v7
+        with:
+          node-version-file: frontend/.nvmrc
+          cache: npm
+          cache-dependency-path: frontend/package-lock.json
+      - run: npm ci
+      - run: npx playwright install --with-deps chromium
+      # `shell: bash` sets pipefail, so tee does not hide a failure.
+      - run: npm run e2e 2>&1 | tee e2e-output.log
+        shell: bash
+      # Traces, screenshots, videos, the HTML report and the servers' output.
+      # They hold only the run's own throwaway accounts.
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: e2e-failure
+          path: |
+            frontend/test-results/
+            frontend/playwright-report/
+            frontend/e2e-output.log
+          retention-days: 7
+          if-no-files-found: ignore
+
   # The frontend's API types are generated from the backend's OpenAPI schema.
   # Regenerate both files and fail if they differ from the committed ones:
   # run `npm run api:types` in frontend/ after changing the API.

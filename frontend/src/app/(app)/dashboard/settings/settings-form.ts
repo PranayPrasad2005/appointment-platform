@@ -3,7 +3,7 @@
  * screen so the rules (hours and days in, minutes out; the two combination
  * rules the API enforces) are tested on their own.
  */
-import { z } from "zod";
+import { z } from "@/lib/forms/zod";
 
 import type { BookingSettings, BookingSettingsPatch } from "@/lib/api/types";
 import { splitMinutes, toMinutes, type TimeUnit } from "@/lib/format/units";

@@ -58,7 +58,8 @@ describe("flowReducer", () => {
       { type: "details", details: DETAILS },
     );
     const state = flowReducer(review, { type: "conflict", notice: "taken" });
-    expect(state).toMatchObject({ step: "time", time: null, serviceId: HAIRCUT.id, staffId: ASHA.id, details: DETAILS, notice: "taken" });
+    expect(state).toMatchObject({ step: "time", time: null, lostTime: TIME, serviceId: HAIRCUT.id, staffId: ASHA.id, details: DETAILS, notice: "taken" });
+    expect(flowReducer(state, { type: "time", time: TIME }).lostTime).toBeNull();
   });
 
   it("start over forgets everything", () => {

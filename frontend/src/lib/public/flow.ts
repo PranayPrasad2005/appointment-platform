@@ -8,7 +8,8 @@
  * - Choosing another service clears the person and time; another person
  *   clears the time. The details always stay.
  * - A slot conflict (409) goes back to the time step with a notice and keeps
- *   service, person and details.
+ *   service, person and details, and remembers the lost time so that the
+ *   step can open on the same day.
  * - A reload with an unfinished attempt restores straight to review.
  */
 import type { PublicBookingIn, PublicCreated, PublicService } from "../api/types";
@@ -29,6 +30,8 @@ export interface FlowState {
   staffId: string | null;
   skipStaff: boolean;
   time: ChosenTime | null;
+  /** The time someone else just booked, until another choice is made. */
+  lostTime: ChosenTime | null;
   details: Details | null;
   /** A message for the current step, e.g. after a conflict or a restore. */
   notice: string | null;
@@ -56,6 +59,7 @@ export const INITIAL: FlowState = {
   staffId: null,
   skipStaff: false,
   time: null,
+  lostTime: null,
   details: null,
   notice: null,
   detailsError: null,
@@ -76,7 +80,7 @@ function previous(state: FlowState): Step {
 }
 
 export function flowReducer(state: FlowState, action: FlowAction): FlowState {
-  const fresh = { notice: null, detailsError: null };
+  const fresh = { notice: null, detailsError: null, lostTime: null };
   switch (action.type) {
     case "service": {
       const skipStaff = action.service.staff.length <= 1;
@@ -108,7 +112,7 @@ export function flowReducer(state: FlowState, action: FlowAction): FlowState {
     case "goto":
       return { ...state, ...fresh, step: action.step };
     case "conflict":
-      return { ...state, notice: action.notice, detailsError: null, time: null, step: "time" };
+      return { ...state, notice: action.notice, detailsError: null, time: null, lostTime: state.time, step: "time" };
     case "detailsRejected":
       return { ...state, notice: null, detailsError: action.error, step: "details" };
     case "booked":

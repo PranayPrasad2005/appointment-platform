@@ -1,12 +1,14 @@
 """Queue one email per function. The worker renders the template and sends it.
 
-A payload holds the template name, the address, the user it concerns (for
-auth_email_log) and what the template needs. Raw tokens live only here, in the
+A payload holds the template name, the address, what the template needs, and
+whom it is logged for: user_id for emails about a person's own account
+(auth_email_log), or tenant_id for emails a business sends (notification_log). Raw tokens live only here, in the
 short-lived job; the database has hashes.
 """
 import uuid
 
 from ..config import settings
+from ..names import safe_business_name
 from ..queue import EMAIL_QUEUE, enqueue
 
 VERIFY_EMAIL = "verify_email"
@@ -22,7 +24,7 @@ def queue_verify_email(user_id: uuid.UUID, to: str, token: str, business_name: s
             "user_id": str(user_id),
             "to": to,
             "context": {
-                "business_name": business_name,
+                "business_name": safe_business_name(business_name),
                 # In the fragment: browsers never send it to a server, so it stays out of
                 # access logs and Referer headers. The page posts it in the body.
                 "verify_url": f"{settings.app_base_url}/verify-email#token={token}",
@@ -41,6 +43,29 @@ def queue_account_exists_email(user_id: uuid.UUID, to: str) -> str:
             "user_id": str(user_id),
             "to": to,
             "context": {"reset_url": f"{settings.app_base_url}/forgot-password"},
+        },
+    )
+
+
+INVITATION = "invitation"
+ROLE_WORDS = {"manager": "a manager", "staff": "a staff member"}
+
+
+def queue_invitation_email(tenant_id: uuid.UUID, to: str, token: str, business_name: str, role: str) -> str:
+    """Logged for the business: the invited person may have no account. The text is the
+    same whether they do or not."""
+    return enqueue(
+        EMAIL_QUEUE,
+        "email",
+        {
+            "template": INVITATION,
+            "tenant_id": str(tenant_id),
+            "to": to,
+            "context": {
+                "business_name": safe_business_name(business_name),
+                "role": ROLE_WORDS[role],
+                "accept_url": f"{settings.app_base_url}/accept-invite#token={token}",  # fragment, as above
+            },
         },
     )
 

@@ -1,0 +1,10 @@
+Subject: You are invited to join a team on Hourloom
+
+Hello,
+
+$business_name has invited you to join their team as $role.
+
+Accept the invitation by opening this link:
+$accept_url
+
+The link works once, for 7 days. If you do not know this business, ignore this email and nothing will happen.

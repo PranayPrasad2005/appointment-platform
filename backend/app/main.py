@@ -13,6 +13,7 @@ from .booking.setup_routes import router as booking_setup_router
 from .config import settings
 from .db import engine
 from .ratelimit import RateLimited
+from .team.routes import router as team_router
 
 app = FastAPI(title="Appointment Platform API", version="0.1.0")
 # The web app runs on its own origin (localhost:3000 in development). Only the
@@ -32,6 +33,7 @@ app.include_router(booking_setup_router)
 app.include_router(customer_router)
 app.include_router(booking_router)
 app.include_router(public_booking_router)
+app.include_router(team_router)
 
 
 @app.exception_handler(BookingError)

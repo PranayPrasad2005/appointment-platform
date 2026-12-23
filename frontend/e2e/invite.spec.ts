@@ -1,9 +1,9 @@
-/** Journey 7: an owner invites a colleague, who joins, sees only their own work, and is later removed. */
+/** Journey 7: an owner invites a colleague, who joins, sees only their own work, is later removed, and starts a business of their own. */
 import type { components } from "../src/lib/api/schema";
 import { call, createBooking, createReadyBusiness, createStaff, INVITATION_SUBJECT, linkIn, PASSWORD, unique, waitForEmail } from "./support/api";
 import { expect, expectAccessible, expectToday, goTo, logIn, test } from "./support/fixtures";
 
-test("an invited staff member joins, sees only their own bookings, and loses access when removed", async ({ openBrowser, watch }) => {
+test("an invited staff member joins, sees only their own bookings, loses access when removed, and creates their own business", async ({ openBrowser, watch }) => {
   const business = await createReadyBusiness("Invite");
   const other = await createStaff(business.token, business.service.id, `Invite Other ${unique()}`);
   const theirs = await createBooking(business, "Theirs", business.staff.id);
@@ -92,9 +92,35 @@ test("an invited staff member joins, sees only their own bookings, and loses acc
     await expect(colleague.locator("body")).not.toContainText(theirs.customer_name);
   });
 
-  await test.step("and logging in explains why there is nothing to open", async () => {
-    watch.expectFailure("POST", "/auth/login", 403);
+  const own = `Colleague Studio ${unique()}`;
+
+  await test.step("logging in, they are offered a business of their own", async () => {
     await logIn(colleague, { email, password: PASSWORD });
+    await expect(colleague).toHaveURL(/\/create-business$/);
     await expect(colleague.getByText(/You do not belong to a business/)).toBeVisible();
+    await expect(colleague.getByText(/invite you again/)).toBeVisible();
+    await expectAccessible(colleague, "create business");
+  });
+
+  await test.step("they create it and are its owner, starting from an empty business", async () => {
+    await colleague.getByLabel("Business name").fill(own);
+    await colleague.getByRole("button", { name: "Create business" }).click();
+    await expectToday(colleague);
+    const sidebar = colleague.getByRole("complementary");
+    await expect(sidebar.getByText(own)).toBeVisible();
+    await expect(sidebar.getByText("Owner", { exact: true })).toBeVisible();
+    const setup = colleague.getByRole("region", { name: "Get ready for bookings" });
+    await expect(setup.getByRole("listitem").first()).toContainText("Check your timezone and country");
+    await goTo(colleague, "Team");
+    await expect(colleague.getByRole("list", { name: "Members" }).getByText(email)).toBeVisible();
+    await expect(colleague.locator("body")).not.toContainText(business.staff.name);
+  });
+
+  await test.step("the server agrees: one business, theirs, and not the old one", async () => {
+    const session = await call<components["schemas"]["SessionOut"]>("POST", "/auth/login", { body: { email, password: PASSWORD } });
+    expect(session.status).toBe("authenticated"); // no choice to make: they belong to one business only
+    const me = await call<components["schemas"]["MeOut"]>("GET", "/auth/me", { token: session.access_token });
+    expect(me.tenant).toMatchObject({ name: own, role: "owner" });
+    expect(me.tenant.id).not.toBe(business.tenantId);
   });
 });

@@ -1,4 +1,4 @@
-# Setup on your own machine (Phases 1, 2, 3a and 3b steps 1 to 5)
+# Setup on your own machine (Phases 1, 2, 3a and 3b steps 1 to 6)
 
 Goal: run PostgreSQL and Redis in Docker, run the API and the email worker on your computer, try signup, login and password reset, set up a business and take a booking through the public booking API, run the Hourloom web app and set the business up in its dashboard, and run the tests.
 
@@ -202,7 +202,7 @@ The tests create their own throwaway database (`platform_test`), so they need th
 $env:TEST_OWNER_URL="postgresql+psycopg://owner:owner_password@localhost:5432/platform_test"
 pytest -q
 ```
-Expected: `686 passed` (about a minute and a half). Lint: `ruff check .`, expected `All checks passed!`. Both tools come from `requirements-dev.txt` (step 4).
+Expected: `703 passed` (about a minute and a half). Lint: `ruff check .`, expected `All checks passed!`. Both tools come from `requirements-dev.txt` (step 4).
 
 ## 9b. Run the web app (Phase 3b)
 The Hourloom web app lives in `frontend/` (Next.js, TypeScript). It talks to the API from step 6, which must be running, and it shows the emails from step 7's worker as links you can open.
@@ -386,7 +386,7 @@ $b = Invoke-WebRequest -Method Post -Uri "$api/bookings" -Headers $auth -Content
 21. Device toolbar (Ctrl+Shift+M), a phone about 390px wide, as the owner. Calendar day view shows one column with a **Team member** switcher above it; switching changes the column and `staff=` in the address. The drawer rises from the bottom.
 22. Leave Today open in one tab, make a booking in another tab (or with PowerShell step 5). Expected: within 60 seconds, or as soon as you switch back to the tab, the new booking appears without reloading.
 
-**Checks** in `frontend`: `npm run lint`, `npm run typecheck`, `npm test` (expected `Tests  329 passed`), `npm run build`, and `npm run api:types` followed by `git status` (no change). In `backend`: `pytest -q` (expected `686 passed`) and `ruff check .`.
+**Checks** in `frontend`: `npm run lint`, `npm run typecheck`, `npm test` (expected `Tests  348 passed`), `npm run build`, and `npm run api:types` followed by `git status` (no change). In `backend`: `pytest -q` (expected `703 passed`) and `ruff check .`.
 
 ## 9e. Public booking pages (Phase 3b step 3)
 Customers now book at `http://localhost:3000/book/<your-slug>` and manage their booking from the link they get. Start the API (step 6) and the web app (9b); the email worker is not needed. **No migration** is needed: `GET /public/{slug}` gained two read-only fields (`country_code`, `calling_code`). After pulling, run `npm ci` in `frontend` once, and add `NEXT_PUBLIC_APP_URL=http://localhost:3000` to `frontend\.env.local` (see `.env.example`).
@@ -437,7 +437,7 @@ npm run dev -- -H 0.0.0.0
 5. Share the link to yourself on WhatsApp from the phone to see the preview. (WhatsApp's servers cannot reach your PC, so a preview with title and description only appears once the app is deployed on a public address; locally you see a plain link.)
 6. **Afterwards:** Ctrl+C in both terminals, and set `.env.local` back to `http://localhost:8000` and `http://localhost:3000`. The `$env:` values disappear when you close the terminals.
 
-**Checks** in `frontend`: `npm run lint`, `npm run typecheck`, `npm test` (expected `Tests  329 passed`), `npm run build` (lists `/book/[slug]` and `/book/[slug]/manage`), and `npm run api:types` followed by `git status` (no change). In `backend`: `pytest -q` (expected `686 passed`) and `ruff check .`.
+**Checks** in `frontend`: `npm run lint`, `npm run typecheck`, `npm test` (expected `Tests  348 passed`), `npm run build` (lists `/book/[slug]` and `/book/[slug]/manage`), and `npm run api:types` followed by `git status` (no change). In `backend`: `pytest -q` (expected `703 passed`) and `ruff check .`.
 
 ## 9f. End-to-end tests (Phase 3b step 4)
 Seven journeys, and tests of forms before JavaScript has loaded, in a real browser (Chromium) against the real stack: a migrated database, the API, the email worker and the production build of the web app. One command prepares and starts all of it, and stops it at the end.
@@ -515,7 +515,7 @@ You need `you@example.com` from 9c, with Asha and Ben on the team. Use a normal 
 
 *Removing, and coming back*
 13. Leave Ben's window open on **Bookings**. As the owner, **Remove** `ben@example.com` and confirm. Expected: Ben stays on the team list, now with **No login**.
-14. In Ben's window, change the **Status** filter. Expected: the login page, at once. Log in again. Expected: "You do not belong to a business at the moment."
+14. In Ben's window, change the **Status** filter. Expected: the login page, at once. Log in again. Expected: "Create a business", with "You do not belong to a business at the moment." Do not create one yet: that is step 9h.
 15. Invite `ben@example.com` once more and open the new link. Expected: it asks for their **existing** password, with "Forgot your password?" and a note to open the invitation email again after a reset. **Log in and accept**. Expected: Today, in your business.
 
 *Business names*
@@ -523,7 +523,31 @@ You need `you@example.com` from 9c, with Asha and Ben on the team. Use a normal 
 
 **Limits:** 20 invitation emails a day per business (resends count), 3 resends a day per invitation, 5 a day to one address across all businesses.
 
-**Checks** in `frontend`: `npm run lint`, `npm run typecheck`, `npm test` (expected `Tests  329 passed`), `npm run build`, `npm run e2e` (expected `13 passed`), and `npm run api:types` followed by `git status` (no change). In `backend`: `pytest -q` (expected `686 passed`) and `ruff check .`.
+**Checks** in `frontend`: `npm run lint`, `npm run typecheck`, `npm test` (expected `Tests  348 passed`), `npm run build`, `npm run e2e` (expected `13 passed`), and `npm run api:types` followed by `git status` (no change). In `backend`: `pytest -q` (expected `703 passed`) and `ruff check .`.
+
+## 9h. A new business with an existing account (Phase 3b step 6)
+There is no migration. Restart the API and the worker, and run `npm run dev` as before. You need `you@example.com` and `ben@example.com` from 9g.
+
+*Someone with no business*
+1. As `you@example.com`, open **Team** and **Remove** `ben@example.com`. In the private window, log in as Ben. Expected: "Create a business", which also says they can ask to be invited again.
+2. Type `Visit evil.com` and click **Create business**. Expected: a red message at the name.
+3. Reload the page. Expected: the login page. This login is not a session, and a reload forgets it. Log in again.
+4. Wait a little over 5 minutes, then type `Ben's Barbers` and click **Create business**. Expected: the login page, saying "Your login timed out". Log in again.
+5. Create `Ben's Barbers`. Expected: Today in the new business, an **Owner** badge, and "Get ready for bookings", whose first step is **Check your timezone and country** ("Now UTC, no country."). Team, Services and Customers are empty.
+6. Log out and in again. Expected: straight to Today, because there is one business to open.
+
+*A second business*
+7. As `you@example.com`, open the menu with your email address at the bottom left. Expected: **Create a business**, even with only one business. On a phone it is under **More**.
+8. Open a second tab on the dashboard. In the first, choose **Create a business** and type `asha hair studio`. Expected: "You already own a business with this name", because capitals do not count.
+9. Create `Asha Beauty`. Expected: Today in the new business, with the same setup steps. The second tab moves to it by itself.
+10. Open the menu again. Expected: Asha Hair Studio under **Switch business**. Switch back: its bookings and team are as before.
+
+*The email*
+11. Log out and sign up with `you@example.com`. Expected: "Check your email", as for any address. In the worker's terminal, "Someone tried to sign up with your email" says you can log in and create another business.
+
+**Limits:** 3 new businesses a day per person. Refused tries do not count.
+
+**Checks:** the same as in 9g.
 
 ## 10. Run everything in Docker instead
 ```
@@ -613,7 +637,11 @@ git push
 | Team: "Confirm your own email address before inviting others" | Open the verify link from your signup email, then reload |
 | Team: "Too many invitations were sent today" | A daily limit from step 9g. While testing, clear only the counters: see `429 too many attempts` below |
 | "This invitation does not work" | It was used, revoked, older than 7 days, or replaced by a resend: use the newest email |
-| Login: "You do not belong to a business at the moment" | The person was removed from, or left, their only business. Someone has to invite them; creating a new business from an existing account is the next planned step |
+| After login: "You do not belong to a business at the moment" | The person was removed from, or left, their only business. They can create their own on that page (step 9h), or someone invites them again |
+| Create a business: "Confirm your email address first" | Open the verify link from the signup email. Without a business there is no button to send a new one, but resetting the password confirms the address too |
+| Create a business: "This business may already have been created" | An earlier try worked, but its answer was lost on the way. Log in again: the business opens |
+| Create a business: "You can create 3 businesses a day" | The daily limit per person. While testing, clear only the counters: see `429 too many attempts` below |
+| Login: "Your login timed out" | After a login without a business there are 5 minutes to create one. Log in again |
 | `alembic downgrade` past 0013 fails on `outbox_events_event_type` | `member.*` events exist, and the older schema does not allow them. In a development database, delete those rows first |
 | Dashboard: calendar columns look shifted by hours | The business timezone is wrong (Settings); every time is shown in the business's zone, never the computer's |
 | E2E: `http://localhost:8100/health/ready is already used` (or 3100) | An earlier run was killed and left its server behind. Find it with `Get-NetTCPConnection -LocalPort 8100 -State Listen \| Select-Object OwningProcess`, check it with `Get-Process -Id <number>`, then `Stop-Process -Id <number>` |

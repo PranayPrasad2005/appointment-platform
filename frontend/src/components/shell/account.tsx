@@ -10,7 +10,7 @@ import { roleNames, useMe } from "@/lib/session/me";
 import { useSessionController } from "@/lib/session/provider";
 
 /**
- * Switching business and logging out, shared by the desktop user menu and
+ * Switching or creating a business and logging out, shared by the desktop user menu and
  * the phone's "More" sheet.
  */
 export function useAccountActions() {
@@ -38,10 +38,14 @@ export function useAccountActions() {
     }
   }
 
+  function createBusiness() {
+    router.push("/create-business");
+  }
+
   async function logout() {
     setBusy("logout");
     await controller.logout(); // RequireSession then sends this tab, and every other tab, to /login
   }
 
-  return { me, others, tenantsLoading: tenants.isPending, busy, switchTo, logout, roleName: roleNames[me.tenant.role] ?? me.tenant.role };
+  return { me, others, tenantsLoading: tenants.isPending, busy, switchTo, createBusiness, logout, roleName: roleNames[me.tenant.role] ?? me.tenant.role };
 }

@@ -139,7 +139,7 @@ def accept_login(body: AcceptLoginIn, request: Request, response: Response) -> S
     """Has an account, not logged in: check the invited address's password, join, and start a session.
 
     One step, because a person who belongs to no business (they were removed
-    from their only one) cannot log in first.
+    from their only one) gets no session from logging in first.
     """
     ip = client_ip(request)
     ratelimit.hit(limits.OPEN_PER_IP, ip)

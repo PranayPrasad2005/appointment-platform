@@ -6,6 +6,10 @@
  * flight, see refresh.ts) and repeats the request once with the new token. If
  * there is no session any more, it clears the token store; the session layer
  * then shows the signed-out state.
+ *
+ * A request that brings its own Authorization header (creating a business with
+ * the selection token) is sent as it is, once. A refresh could answer with the
+ * session of someone else who is signed in in this browser.
  */
 import createClient from "openapi-fetch";
 
@@ -64,6 +68,7 @@ export function createAuthFetch(options: AuthFetchOptions = {}): (input: Request
   }
 
   return async (request: Request) => {
+    if (request.headers.has("Authorization")) return send(new Request(request, { credentials: "include" }));
     const original = request.clone(); // a body can be read once; keep a copy for the retry
     const used = store.get()?.token;
     const first = await sendWith(request, used);

@@ -349,7 +349,7 @@ def test_someone_with_no_business_left_can_be_invited_back(team):
     by = team.person("owner")
     person = team.person("staff", by.tenant_id)
     assert team.api.delete(f"/members/{person.user_id}", headers=by.headers).status_code == 204
-    assert team.login(person.email).status_code == 403  # no workspace
+    assert team.login(person.email).json()["status"] == "no_business"
     _, token = team.invite(by, person.email)
     assert team.lookup(token).json()["has_account"] is True
     assert team.accept_login(token).status_code == 200

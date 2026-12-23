@@ -629,7 +629,7 @@ The server's HTML shows a form before React has attached `onSubmit` to it. On a 
 | 4. A password reset ends the old session (`password-reset`) | The old page still holds an unexpired access token. The API must refuse it (`password_changed_at`), then refuse the refresh cookie, and the page must end up at login |
 | 5. Business B opens business A's links (`isolation`) | Row-level security seen from the outside. A opens the same links first, so "not found" cannot just mean a wrong link. The test also searches every API response B received, because data can leak without being shown |
 | 6. A user with two businesses switches (`isolation`) | The query cache is the risk: the first business's rows are in memory when the second one opens. Again both the page and the responses are searched |
-| 7. An owner invites a colleague, who joins and is later removed (`invite`) | Two people, two browsers, one email. The colleague must see their own booking and not the other one, get 403 from the API for owner actions, and be signed out by their next request after removal |
+| 7. An owner invites a colleague, who joins, is later removed, and creates their own business (`invite`) | Two people, two browsers, one email. The colleague must see their own booking and not the other one, get 403 from the API for owner actions, and be signed out by their next request after removal |
 
 ## What fails a test besides its own checks
 - **Any CSP violation**, through the browser's `securitypolicyviolation` event, and any uncaught exception. These can never be allowed.
@@ -713,7 +713,7 @@ So `_lock_roles` first locks the memberships of all owners, the actor and the ta
 Anyone can sign up, choose a business name, and have us email it to any address. "Your account is locked, visit evil.com" would be a phishing email sent by us. So `BusinessName` refuses links, anything that looks like a domain, `@`, line breaks and invisible characters, with at most 80 characters. Nothing edits the name today; a test fails if an endpoint starts accepting one without this type. Names stored earlier may still be bad, so the email and the accept page show them through `safe_business_name`, which breaks up anything a mail client could turn into a link. The subject never contains the name.
 
 ## Decisions to remember
-- **Accepting with a password is one step.** Someone removed from their only business cannot log in (`403`), so "log in first, then accept" would lock them out for good.
+- **Accepting with a password is one step.** Someone removed from their only business gets no session from logging in (only the offer to create a business, step 6), so "log in first, then accept" would not work for them.
 - **Refresh tokens are deleted on removal, not marked revoked.** Presenting a revoked token looks like a stolen one and ends that person's sessions in every business. A deleted one is simply unknown.
 - **Removing or demoting someone revokes the open invitations they may no longer send.** Otherwise a manager about to be removed could invite their own second address. Whoever resends an invitation becomes its sender.
 - **An invitation never changes an existing role.** The insert is `ON CONFLICT DO NOTHING`, and then the answer is 409.
@@ -725,9 +725,6 @@ Anyone can sign up, choose a business name, and have us email it to any address.
 - Accepted, revoked and expired invitations keep the email address. A cleanup job belongs to Phase 4, with the scheduler.
 - "Expired" is worked out when an invitation is read; the stored status follows when the row is next written.
 
-## Next step: a logged-in user can create a new business
-Today a business is created only at signup, with a new account. **Someone who already has an account must be able to create one too, including someone with no business left.** That person cannot log in at all at the moment (`403`): they were removed from, or left, their only business, and can only wait for an invitation. The step needs a login that works without a business (a short-lived token like the selection token, for this purpose only), an endpoint that creates the tenant and the owner membership, a "Create a business" entry in the switcher, and the same `BusinessName` rule and verified-email check.
-
 ## Check yourself
 1. Why does the server not simply say "log in first, then open the link"?
 2. Two owners press "make staff" on each other at the same moment. What happens in the database?
@@ -735,4 +732,55 @@ Today a business is created only at signup, with a new account. **Someone who al
 4. An owner removes a manager who has invited three people. What happens to those invitations?
 5. Why is the business name not in the subject line?
 
-Answers: 1) A person with no business left cannot log in, so they could never accept. 2) Both requests lock the owner rows in the same order. One waits; when it continues, it reads its own role as staff and is refused with 403. One owner remains. 3) Mail scanners and link previews open links, and people come back later. Only a POST with a password or a session accepts. 4) The pending ones are revoked: their links stop working. Accepted ones are members and stay. 5) The subject is what people see first, and the name is free text from someone we do not know.
+Answers: 1) A person with no business left gets no session from logging in, so they could not accept. 2) Both requests lock the owner rows in the same order. One waits; when it continues, it reads its own role as staff and is refused with 403. One owner remains. 3) Mail scanners and link previews open links, and people come back later. Only a POST with a password or a session accepts. 4) The pending ones are revoked: their links stop working. Accepted ones are members and stay. 5) The subject is what people see first, and the name is free text from someone we do not know.
+
+# How Phase 3b step 6 works (a new business with an existing account)
+
+## The idea in one paragraph
+Until now a business could only be created together with a new account. Someone removed from their only business had the right password and nowhere to go, and an owner could not open a second business. Now a login that finds no business offers to create one, and the account menu always has "Create a business". Both use one endpoint, which creates the business exactly as signup does and moves the session into it. There is no migration and no new `SECURITY DEFINER` function: everything it needs was already allowed.
+
+## Files and what each one does
+| File | What it does | Why |
+| --- | --- | --- |
+| `app/auth/service.py` | `create_business`: the rules, in one transaction. `_insert_business`: the tenant and its owner | Signup calls `_insert_business` too, so there is one way a business comes into being |
+| `app/auth/deps.py` | `business_creator`: who may call the endpoint. `selection_user`: checks a selection token | `/auth/select-tenant` uses `selection_user` too, so the password-change check cannot differ |
+| `app/auth/routes.py`, `schemas.py` | Login answers `no_business`; `POST /auth/businesses` | |
+| `app/auth/errors.py`, `limits.py` | `email_not_verified`, `business_name_taken`; 3 businesses a day per person | |
+| `(auth)/create-business/` | The page, for both ways in | Same form; only the words around it differ |
+| `lib/session/controller.ts` | The `no-business` state and `createBusiness` | Only the controller starts sessions, so the cache is always cleared and the other tabs told |
+| `lib/api/client.ts` | A request with its own `Authorization` header is sent once, as it is | See "Decisions" |
+
+## How it flows
+1. **Login, no business.** The password is checked as always, so a wrong one still gets the same 401 as an unknown address. Then, instead of a session, the answer is `no_business` with a selection token: signed, 5 minutes, no refresh cookie. `current_user` refuses that token, so it opens no data. The page keeps it in memory only.
+2. **`POST /auth/businesses {name}`.** The bearer token is an access token or that selection token. Either is refused if the password has changed since it was issued.
+3. **One transaction.** Lock the user's own row; refuse an unverified email; refuse a name they already own; count the daily limit; insert the tenant and the owner membership.
+4. **A new session.** The refresh cookie sent along is revoked and a new one is set, as when switching business. The web app clears its cache, tells the other tabs and opens Today.
+5. **Setup.** A new business starts with timezone UTC and no country, whether it comes from signup or from here. Today's setup list starts with "Check your timezone and country" and keeps that step open until both are set. We do not guess them: a wrong guess would hide the step and shift every booking.
+
+## The hard part: the same request twice
+A double click, or two tabs, sends "Ben's Barbers" twice. Each request looks for the name, finds nothing, and creates it. A unique index cannot help: two different owners may use the same name, and an index on `tenants` does not know who owns what.
+
+So `create_business` first locks the user's own row (`SELECT ... FOR NO KEY UPDATE`). The second request waits there. When it continues, its next statement sees what the first one committed, and it answers 409. Only requests of the same person wait for each other. The test holds the row, waits until both requests are really waiting in `pg_stat_activity`, lets go, and expects one 201 and one 409.
+
+**The lost answer.** On a bad connection the business can be created while the answer never arrives. The person tries again and gets 409. "You already own this" makes no sense to someone who was just told they have no business. So in that state the page says the business may already have been created and links to the login page, which now opens it.
+
+## Decisions to remember
+- **The selection token travels in the `Authorization` header, and such a request never triggers a refresh.** Normally a 401 makes the web app refresh and send again. With an expired selection token, the refresh cookie in this browser may belong to someone else, and the page would continue as them.
+- **"Taken" means by you, as owner.** Names are not unique across the platform, and saying "someone else uses this name" would reveal who our customers are. Working as staff in "Asha Salon" does not stop you from owning another one.
+- **Names are compared in Python with `casefold()`,** because the result of SQL `lower()` for letters like É depends on the database's locale.
+- **3 a day,** because every business brings its own 20 invitation emails a day. It is counted last, so refused tries cost nothing.
+- **The email must be verified,** although signup allows an unverified login. At signup there is one business per address; here one unverified address could own many.
+
+## Known limits
+- Someone with no business and an unverified email cannot ask for a new verification email, because that needs a session. Resetting the password confirms the address too, and the page says so.
+- The selection token is not used up by creating a business. For its 5 minutes it could create another, within the daily limit.
+- Businesses cannot be renamed or deleted yet.
+
+## Check yourself
+1. Why is `no_business` not a security leak, although it says something about the account?
+2. Two tabs create "Ben's Barbers" at the same moment. Where does the second request wait, and what does it see then?
+3. Why must an expired selection token not lead to a refresh?
+4. Why does a 409 say different things to someone with no business and to someone signed in?
+5. Why do we not set the timezone of a new business to Asia/Kolkata?
+
+Answers: 1) It comes only after the right password; a wrong one gets the same 401 as an unknown address. 2) At the lock on the person's own row in `users`. When the first commits, the second reads the list of businesses again, finds the name and answers 409. 3) The refresh cookie in the browser may be another person's: the business would be created in their account. 4) Someone with no business owned nothing when they logged in, so the name can only come from an earlier try whose answer was lost. Someone signed in simply chose a name they already use. 5) It would be wrong for some, and the setup step that asks would look done, so nobody would notice until bookings show the wrong hours.

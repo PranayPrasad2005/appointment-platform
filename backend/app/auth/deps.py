@@ -10,7 +10,7 @@ from fastapi import Depends, HTTPException, status
 from fastapi.security import HTTPAuthorizationCredentials, HTTPBearer
 
 from . import service
-from .tokens import InvalidAccessToken, decode_access_token
+from .tokens import InvalidAccessToken, decode_access_token, decode_selection_token
 
 _bearer = HTTPBearer(auto_error=False)
 
@@ -47,6 +47,29 @@ def current_user(credentials: HTTPAuthorizationCredentials | None = Depends(_bea
         role=membership.role,
         email_verified=membership.email_verified,
     )
+
+
+def selection_user(token: str) -> uuid.UUID:
+    """The user of a selection token (a correct password, minutes ago). Raises InvalidAccessToken.
+
+    Like an access token, it is refused if the password has changed since.
+    """
+    user_id, issued_at = decode_selection_token(token)
+    changed_at = service.password_changed_at(user_id)
+    if changed_at is None or issued_at < changed_at:
+        raise InvalidAccessToken("issued before the last password change")
+    return user_id
+
+
+def business_creator(credentials: HTTPAuthorizationCredentials | None = Depends(_bearer)) -> uuid.UUID:
+    """Who may create a business: a signed-in user, or someone who belongs to no business
+    and has only the selection token from login. Both send it as the bearer token."""
+    if credentials is not None:
+        try:
+            return selection_user(credentials.credentials)
+        except InvalidAccessToken:
+            pass  # not a selection token, or a stale one: current_user accepts access tokens only
+    return current_user(credentials).user_id
 
 
 def require_role(*roles: str):

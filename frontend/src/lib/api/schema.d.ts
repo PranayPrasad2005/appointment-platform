@@ -123,6 +123,29 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/auth/businesses": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Create Business
+         * @description Create another business, owned by this user, and move the session to it.
+         *
+         *     The bearer token is an access token, or the selection token login gives to
+         *     someone with no business. The refresh cookie sent along stops working.
+         */
+        post: operations["create_business_auth_businesses_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/auth/refresh": {
         parameters: {
             query?: never;
@@ -879,7 +902,7 @@ export interface paths {
          * @description Has an account, not logged in: check the invited address's password, join, and start a session.
          *
          *     One step, because a person who belongs to no business (they were removed
-         *     from their only one) cannot log in first.
+         *     from their only one) gets no session from logging in first.
          */
         post: operations["accept_login_auth_invitations_accept_login_post"];
         delete?: never;
@@ -1171,6 +1194,11 @@ export interface components {
              * @example true
              */
             public_booking_enabled?: boolean | null;
+        };
+        /** BusinessIn */
+        BusinessIn: {
+            /** Name */
+            name: string;
         };
         /** CancelIn */
         CancelIn: {
@@ -1496,6 +1524,23 @@ export interface components {
              * @description Your own password. Required to make someone an owner.
              */
             current_password?: string | null;
+        };
+        /**
+         * NoBusinessOut
+         * @description Correct password, but no business: they left it or were removed.
+         *
+         *     Not a session. The token, sent as the bearer token, can only create a
+         *     business with POST /auth/businesses.
+         */
+        NoBusinessOut: {
+            /**
+             * Status
+             * @default no_business
+             * @constant
+             */
+            status: "no_business";
+            /** Selection Token */
+            selection_token: string;
         };
         /** PublicBookingIn */
         PublicBookingIn: {
@@ -1977,7 +2022,7 @@ export interface operations {
                     [name: string]: unknown;
                 };
                 content: {
-                    "application/json": components["schemas"]["SessionOut"] | components["schemas"]["TenantChoiceOut"];
+                    "application/json": components["schemas"]["SessionOut"] | components["schemas"]["TenantChoiceOut"] | components["schemas"]["NoBusinessOut"];
                 };
             };
             /** @description Validation Error */
@@ -2090,6 +2135,55 @@ export interface operations {
             };
             /** @description Not a member of that tenant */
             403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    create_business_auth_businesses_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: {
+                refresh_token?: string | null;
+            };
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["BusinessIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            201: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["SessionOut"];
+                };
+            };
+            /** @description email_not_verified */
+            403: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description business_name_taken: this user already owns a business with that name */
+            409: {
                 headers: {
                     [name: string]: unknown;
                 };

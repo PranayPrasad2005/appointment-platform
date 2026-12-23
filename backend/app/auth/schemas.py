@@ -78,6 +78,21 @@ class TenantChoiceOut(BaseModel):
     tenants: list[TenantOut]
 
 
+class NoBusinessOut(BaseModel):
+    """Correct password, but no business: they left it or were removed.
+
+    Not a session. The token, sent as the bearer token, can only create a
+    business with POST /auth/businesses.
+    """
+
+    status: Literal["no_business"] = "no_business"
+    selection_token: str
+
+
+class BusinessIn(BaseModel):
+    name: BusinessName
+
+
 class MeTenantOut(TenantOut):
     """The current tenant, with its slug: the dashboard builds the public booking link from it.
 

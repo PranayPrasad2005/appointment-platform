@@ -250,6 +250,81 @@ describe("session controller", () => {
     await vi.waitFor(() => expect(second.controller.getState()).toEqual({ status: "signed-out" }));
   });
 
+  /** A server where the login finds no business, and creating one answers `answer()` (business B). */
+  function noBusinessServer(answer: () => Response = () => json(201, sessionFor("B"))) {
+    const server = fakeServer();
+    const handle = server.handle;
+    const sent: { authorization: string | null; body: unknown }[] = [];
+    server.handle = async (request) => {
+      const { pathname } = new URL(request.url);
+      if (pathname === "/auth/login") return json(200, { status: "no_business", selection_token: "sel-9" });
+      if (pathname !== "/auth/businesses") return handle(request);
+      sent.push({ authorization: request.headers.get("Authorization"), body: await request.json() });
+      const response = answer();
+      if (response.ok) server.cookieTenant = "B";
+      return response;
+    };
+    return { server, sent };
+  }
+
+  it("a login with no business is not a session; creating one starts it, with an empty cache", async () => {
+    const { server, sent } = noBusinessServer();
+    const t = tab(server, uniqueChannel());
+    t.queryClient.setQueryData(["left over"], "x");
+    expect(await t.controller.login("ben@example.com", "a long password")).toBe("no-business");
+    expect(t.controller.getState()).toEqual({ status: "no-business", selectionToken: "sel-9" });
+    expect(t.store.get()).toBeNull();
+
+    t.queryClient.setQueryData(["left over"], "x");
+    await t.controller.createBusiness("Bloom Clinic");
+    expect(sent).toEqual([{ authorization: "Bearer sel-9", body: { name: "Bloom Clinic" } }]);
+    expect(t.queryClient.getQueryCache().getAll()).toHaveLength(0);
+    const state = t.controller.getState();
+    expect(state.status === "signed-in" && state.me.tenant.id).toBe(tenants.B.id);
+  });
+
+  it("creating a business while signed in clears the cache and takes the other tabs along", async () => {
+    const { server, sent } = noBusinessServer();
+    server.cookieTenant = "A";
+    const name = uniqueChannel();
+    const here = tab(server, name);
+    const other = tab(server, name);
+    await here.controller.restore();
+    await other.controller.restore();
+    const token = here.store.get()!.token;
+    for (const t of [here, other]) t.queryClient.setQueryData(["tenant", tenants.A.id, "customers"], ["Priya"]);
+
+    await here.controller.createBusiness("Bloom Clinic");
+
+    expect(sent[0]!.authorization).toBe(`Bearer ${token}`);
+    for (const t of [here, other]) {
+      await vi.waitFor(() => {
+        const state = t.controller.getState();
+        expect(state.status === "signed-in" && state.me.tenant.id).toBe(tenants.B.id);
+      });
+      expect(t.queryClient.getQueryData(["tenant", tenants.A.id, "customers"])).toBeUndefined();
+    }
+  });
+
+  it("an expired selection token ends signed out and says so, without borrowing the browser's session", async () => {
+    const { server, sent } = noBusinessServer(() => json(401, { detail: "invalid or expired token" }));
+    server.cookieTenant = "A"; // someone else is signed in in this browser
+    const t = tab(server, uniqueChannel());
+    await t.controller.login("ben@example.com", "a long password");
+    await expect(t.controller.createBusiness("Bloom Clinic")).rejects.toMatchObject({ status: 401 });
+    expect(sent).toHaveLength(1);
+    expect(server.calls).not.toContain("POST /auth/refresh");
+    expect(t.controller.getState()).toEqual({ status: "signed-out", expired: true });
+  });
+
+  it("another refusal keeps the selection token, so the form can be sent again", async () => {
+    const { server } = noBusinessServer(() => json(409, { detail: "x", code: "business_name_taken" }));
+    const t = tab(server, uniqueChannel());
+    await t.controller.login("ben@example.com", "a long password");
+    await expect(t.controller.createBusiness("Bloom Clinic")).rejects.toMatchObject({ code: "business_name_taken" });
+    expect(t.controller.getState()).toEqual({ status: "no-business", selectionToken: "sel-9" });
+  });
+
   it("restore ends signed out when there is no session, or no answer", async () => {
     const server = fakeServer();
     const t = tab(server, uniqueChannel());

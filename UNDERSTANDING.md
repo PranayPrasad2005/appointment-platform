@@ -50,6 +50,8 @@ Row-level security (Phase 1) hides every row until the transaction says which te
 | `auth_consume_token(hash, purpose)` | email verification, password reset | the user and the address the link was sent to, once, and only if unexpired |
 | `auth_rotate_refresh(hash, new_hash, expiry)` | `/auth/refresh` | the user and tenant, `in_progress`, or nothing (and on a replay it revokes every session) |
 | `auth_revoke_refresh(hash)` | `/auth/logout` | nothing |
+| `auth_find_invitation(hash)` (step 5) | `/auth/invitations/lookup` and both logged-out accept endpoints | business name, invited email, role, whether an account exists |
+| `auth_consume_invitation(hash)` (step 5) | every accept endpoint | invitation id, tenant, email, role, staff member |
 
 They are `SECURITY DEFINER`: they run with their **owner's** rights. Because tables use `FORCE ROW LEVEL SECURITY`, owning a table does not let you see past its policies, so the functions are owned by a special role, **`auth_lookup`**. Nobody can log in as it, it cannot bypass RLS, and `app_user` is not a member of it. It sees rows only through policies written `TO auth_lookup`, and only the columns granted to it. Each function sets `search_path = public, pg_temp`, so nobody can slip in a fake table or function of the same name, and only `app_user` may call it. The tests check all of this.
 
@@ -405,14 +407,7 @@ The form sends `price_minor` and no `currency`, so the API applies the business'
 `useCan().manage` is true for owners and managers. For staff, the screens hide Add, Edit, Deactivate and Save, disable the inputs and say "View only". This is a courtesy, not the protection: every write endpoint still requires owner or manager (`manager` dependency in `setup_routes.py`) and answers 403. A crafted request from a staff login fails on the server whatever the page shows.
 
 ## Decisions to remember
-- **Planned next step: invite flow and members list.**
-  - An owner invites someone by email with a role (manager or staff).
-  - The invite email carries a token in the URL fragment, like verification.
-  - Accepting it (and setting a password for a new account) creates the membership with that role.
-  - An owner or manager links that login to a staff member (`staff_members.user_id`, picked from a members list, through a new owner/manager-only `GET /members`), so the staff login sees its own bookings.
-  - An owner removes a member, which ends their sessions in that business at once: `current_user` re-checks the membership on every request, and refresh tokens are tied to the membership.
-
-  Until then, the Team screen only shows whether a staff member has a login. **The staff-role UI cannot be tested end to end without SQL**: SETUP step 9c adds a staff membership by hand.
+- **Invitations and the members list came in step 5** (see the end of this file). The Team screen links logins to staff members there.
 - **Deactivating a staff member is allowed even with upcoming bookings.** Someone leaving at short notice must come off online booking at once. The dialog counts their confirmed upcoming bookings (up to 100, "more than" beyond) and tells the owner to reassign or cancel them first. Deactivation itself cancels nothing.
 - **A timezone change asks first.** Bookings are instants, so they keep their moment and show at a new clock time. Hours are wall-clock, so 09:00–17:00 stays 09:00–17:00, now in the new zone, and the open slots move. The dialog shows a real example in both zones.
 - **Timezone list from the server, names from the browser.** Codes and the zone-per-country lists come from `/booking-settings/options`, cached for the session. `Intl` only supplies display names and offsets. A tenant that stored an old alias (`Asia/Calcutta`) still sees it, because the picker adds the current value if it is missing.
@@ -613,7 +608,7 @@ Locally and in CI (job `e2e`) this is the same command.
 | `e2e/support/env.ts` | Ports, database and Redis addresses | The runner, the servers and the tests cannot disagree |
 | `e2e/support/fixtures.ts` | The `test` every journey imports: clears rate limits, `openBrowser()`, `expectAccessible()`, `openPage()` | The checks apply to every test without being asked for |
 | `e2e/support/watch.ts` | Collects CSP violations, uncaught exceptions, console errors and failed requests | See "What fails a test besides its own checks" |
-| `e2e/support/stores.ts` | Direct Redis and PostgreSQL access: rate-limit keys, outbox, one membership | Only what no screen or endpoint offers |
+| `e2e/support/stores.ts` | Direct Redis access: rate-limit keys and the outbox | Only what no screen or endpoint offers |
 | `e2e/support/api.ts` | Creates a verified business with a service, a person and hours through the API | Journey 1 tests that setup through the screens; the others only need it |
 | `e2e/support/dates.ts` | The expected dates and times, worked out separately from the app's own code | A bug in `datetime.ts` must not hide itself |
 | `e2e/guards.spec.ts` | Causes a CSP violation, a console error, an exception and a failed request, and checks each is reported | Otherwise a broken safety net would look like perfect code |
@@ -634,6 +629,7 @@ The server's HTML shows a form before React has attached `onSubmit` to it. On a 
 | 4. A password reset ends the old session (`password-reset`) | The old page still holds an unexpired access token. The API must refuse it (`password_changed_at`), then refuse the refresh cookie, and the page must end up at login |
 | 5. Business B opens business A's links (`isolation`) | Row-level security seen from the outside. A opens the same links first, so "not found" cannot just mean a wrong link. The test also searches every API response B received, because data can leak without being shown |
 | 6. A user with two businesses switches (`isolation`) | The query cache is the risk: the first business's rows are in memory when the second one opens. Again both the page and the responses are searched |
+| 7. An owner invites a colleague, who joins and is later removed (`invite`) | Two people, two browsers, one email. The colleague must see their own booking and not the other one, get 403 from the API for owner actions, and be signed out by their next request after removal |
 
 ## What fails a test besides its own checks
 - **Any CSP violation**, through the browser's `securitypolicyviolation` event, and any uncaught exception. These can never be allowed.
@@ -648,7 +644,7 @@ The server's HTML shows a form before React has attached `onSubmit` to it. On a 
 - **The review step's list was invalid.** The Change buttons sat directly in the `<dl>` rows, where only `<dt>` and `<dd>` may be. They are now inside the `<dd>`.
 
 ## Decisions to remember
-- **REPLACE WITH THE INVITE FLOW: `addOwnerMembership` in `e2e/support/stores.ts`.** Journey 6 needs a user with two businesses, and the product has no way to create one yet, so the fixture inserts one `memberships` row into the test database (as `app_user`, with the tenant set, so RLS applies). It exists only in the E2E fixtures. Once invites exist, the test must invite the user and accept through the emailed link, and this function must be deleted.
+- **A second business comes from a real invitation.** Journey 6 used to insert a `memberships` row by hand. Since step 5 it invites the user and accepts through the emailed link, and the tests no longer connect to PostgreSQL at all.
 - **No retries.** A test that passes on the second try is telling us something: a race in the app or in the test. A retry would hide it.
 - **One test at a time.** All requests come from one address, so the tests share the per-IP counters (5 signups an hour), and each test clears `rl:*` before it starts. In parallel they would clear each other's counters. The limits themselves are the production ones.
 - **The refresh cookie stays `Secure`** in the test environment. Chromium treats `http://localhost` as trustworthy and accepts it; Safari's engine does not, one reason to run only Chromium.
@@ -664,3 +660,79 @@ The server's HTML shows a form before React has attached `onSubmit` to it. On a 
 5. A test fails with "Declared failure never happened: GET /bookings/... 404". What might have happened?
 
 Answers: 1) The dev server differs where it matters: its CSP allows `eval`, React runs effects twice, and code is compiled on demand. The zod violation, for example, cannot appear in development. 2) `Settings` raises an error unless `ENVIRONMENT=test`, and both the API and the worker load it on import, so they do not start; the outbox keeps working password reset links that anyone with access to Redis could read. 3) Otherwise the first would usually finish before the second starts, and the second would be refused by the ordinary availability check. Overlapping requests test the exclusion constraint. 4) Little: a mistyped link also says "not found". 5) Either B can now read A's booking, a serious leak, or the page no longer asks for it. Both need a look, which is why it fails the test.
+
+# How Phase 3b step 5 works (invitations and members)
+
+## The idea in one paragraph
+Until now a second person could join a business only through SQL. Now an owner or manager invites an email address with a role, and the worker sends a link that works once, for 7 days. The page behind the link asks a new person to choose a password, and someone with an account to log in as the invited address. Accepting creates the row in `memberships`, which is all that access has ever been. Removing someone deletes that row, and the existing checks do the rest at once.
+
+## Who may do what
+| Action | Owner | Manager | Staff |
+| --- | --- | --- | --- |
+| See members and invitations | yes | yes | no |
+| Invite, resend, revoke | for managers and staff | for staff | no |
+| Change a role | yes, not their own | no | no |
+| Remove a member | anyone but themselves | staff | no |
+| Leave | yes, unless the last owner | yes | yes |
+
+Nobody can invite an owner: the API, the service and a CHECK in the table each refuse it. An owner can make an existing member an owner, with their own password.
+
+## Files and what each one does
+| File | What it does | Why |
+| --- | --- | --- |
+| `alembic/versions/0013_invitations.py` | The table, its policies, two `auth_lookup` functions, three `member.*` outbox events | A partial unique index allows one pending invitation per address and business, even if two people invite at once. `app_user` cannot read `token_hash` |
+| `app/team/service.py` | Every rule about members and invitations | One place to read them; the routes stay thin |
+| `app/team/routes.py`, `schemas.py`, `errors.py`, `limits.py` | Endpoints, bodies, error codes, limits | The errors are `BookingError`s, so `main.py` already turns them into JSON with a `code` |
+| `app/auth/login.py` | `check_password`: the password check with every login limit and lockout | Taken out of the login route, so that accepting an invitation and making an owner are not two extra places to guess passwords |
+| `app/names.py` | What a business may be called, and `safe_business_name` for names stored before the rule | See "Business names" |
+| `app/email/templates/invitation.*`, `jobs.py`, `worker.py` | The email. Its log row goes to `notification_log` | `auth_email_log` belongs to a user, and an invited person may not be one yet |
+| `dashboard/team/members-section.tsx`, `invite-dialog.tsx` | Members, invitations, roles, leaving | Buttons follow the table above; the API checks again |
+| `dashboard/team/staff-name-form.tsx` | Name and login of a team member | The picker offers members not linked to anyone else |
+| `(auth)/accept-invite/` | The page the email links to | Four situations, one page: see below |
+| `lib/session/controller.ts` | `acceptInvitationWithPassword`, `leaveBusiness` | Only the controller may start or end a session, so the cache is always cleared with it |
+
+## How the main flows work
+**Inviting.** `POST /invitations` runs one transaction. It re-reads the inviter's role and verified email under a lock, refuses existing members (409) and a second open invitation (409), counts the limits, stores the SHA-256 of a new token, and writes `member.invited`. After the commit the email job is queued. The answer and the email are the same whether or not the address has an account.
+
+**Accepting.** The token is in the URL fragment, so it never reaches a server log. The page reads it, removes it from the address and calls `lookup`, which uses nothing up. Then:
+- *No account:* choose a password. Account, verified email and membership are created in one transaction. The person then logs in.
+- *Account, not logged in:* the password of the invited address. The server checks it, joins and starts the session in one request.
+- *Logged in as the invited address:* one button.
+- *Logged in as someone else:* refused, with a button to log out.
+
+`auth_consume_invitation` is one `UPDATE ... WHERE status = 'pending' AND expires_at > now() RETURNING ...`. Two requests at once queue on the row, and the second finds it already accepted. Everything after it is in the same transaction, so any refusal rolls back and the link still works.
+
+**Removing.** Deleting the membership deletes that business's refresh tokens and unlinks the staff member through foreign keys; bookings stay. `current_user` looks the membership up on every request, so an access token with minutes left gets a 401. The page then tries to refresh, fails, clears its cache and shows the login page. That code existed already; the tests now prove it for this case.
+
+## The hard part: roles that change while you act on them
+Two owners demote each other in the same second. Each request checks "is there another owner?", each sees one, and the business ends with none. Or a manager removes a staff member whom an owner has just made a manager.
+
+So `_lock_roles` first locks the memberships of all owners, the actor and the target, always in the same order (no deadlock), and only then decides. The second request waits, and PostgreSQL gives it the rows as the first one left them. Both roles are therefore the current ones, not those from the start of the request. The tests hold a lock, wait until the request is really waiting in `pg_stat_activity`, change the role, and check the refusal.
+
+## Business names
+Anyone can sign up, choose a business name, and have us email it to any address. "Your account is locked, visit evil.com" would be a phishing email sent by us. So `BusinessName` refuses links, anything that looks like a domain, `@`, line breaks and invisible characters, with at most 80 characters. Nothing edits the name today; a test fails if an endpoint starts accepting one without this type. Names stored earlier may still be bad, so the email and the accept page show them through `safe_business_name`, which breaks up anything a mail client could turn into a link. The subject never contains the name.
+
+## Decisions to remember
+- **Accepting with a password is one step.** Someone removed from their only business cannot log in (`403`), so "log in first, then accept" would lock them out for good.
+- **Refresh tokens are deleted on removal, not marked revoked.** Presenting a revoked token looks like a stolen one and ends that person's sessions in every business. A deleted one is simply unknown.
+- **Removing or demoting someone revokes the open invitations they may no longer send.** Otherwise a manager about to be removed could invite their own second address. Whoever resends an invitation becomes its sender.
+- **An invitation never changes an existing role.** The insert is `ON CONFLICT DO NOTHING`, and then the answer is 409.
+- **Making an owner asks for the password** because a new owner can remove you: an unattended open session must not be enough. A wrong password here is 403, not 401. The web app answers a 401 by refreshing and sending again, which would count one mistake twice.
+- **Limits:** 20 invitation emails a day per business, 3 resends per invitation, and 5 a day per address across all businesses. The last one is there because signup is open: one person could use many businesses to flood one address. Like all our limits they let requests through if Redis is down, and log an error.
+
+## Known limits
+- After a role change, a page that is already open keeps its old buttons until it is reloaded. The API applies the new role at once.
+- Accepted, revoked and expired invitations keep the email address. A cleanup job belongs to Phase 4, with the scheduler.
+- "Expired" is worked out when an invitation is read; the stored status follows when the row is next written.
+
+## Next step: a logged-in user can create a new business
+Today a business is created only at signup, with a new account. **Someone who already has an account must be able to create one too, including someone with no business left.** That person cannot log in at all at the moment (`403`): they were removed from, or left, their only business, and can only wait for an invitation. The step needs a login that works without a business (a short-lived token like the selection token, for this purpose only), an endpoint that creates the tenant and the owner membership, a "Create a business" entry in the switcher, and the same `BusinessName` rule and verified-email check.
+
+## Check yourself
+1. Why does the server not simply say "log in first, then open the link"?
+2. Two owners press "make staff" on each other at the same moment. What happens in the database?
+3. Why does the lookup not use up the invitation, although the token has been shown to the server?
+4. An owner removes a manager who has invited three people. What happens to those invitations?
+5. Why is the business name not in the subject line?
+
+Answers: 1) A person with no business left cannot log in, so they could never accept. 2) Both requests lock the owner rows in the same order. One waits; when it continues, it reads its own role as staff and is refused with 403. One owner remains. 3) Mail scanners and link previews open links, and people come back later. Only a POST with a password or a session accepts. 4) The pending ones are revoked: their links stop working. Accepted ones are members and stay. 5) The subject is what people see first, and the name is free text from someone we do not know.

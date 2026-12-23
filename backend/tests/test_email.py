@@ -9,7 +9,12 @@ import httpx2
 import pytest
 
 from app.config import Settings
-from app.email.jobs import queue_account_exists_email, queue_reset_request, queue_verify_email
+from app.email.jobs import (
+    queue_account_exists_email,
+    queue_invitation_email,
+    queue_reset_request,
+    queue_verify_email,
+)
 from app.email.providers import (
     ConsoleProvider,
     EmailMessage,
@@ -400,6 +405,34 @@ def test_auth_email_log_visible_only_to_its_user(app_engine, make_user):
         assert s.execute(text("SELECT count(*) FROM auth_email_log")).scalar_one() == 0
     with user_session(owner, bind=app_engine) as s:
         assert s.execute(text("SELECT count(*) FROM auth_email_log")).scalar_one() == 1
+
+
+def test_invitation_email_is_logged_for_the_business(app_engine, make_tenant):
+    """The invited person may have no account, so the row belongs to the tenant, and is updated through retries."""
+    tid, other = make_tenant(), make_tenant()
+    queue_invitation_email(tid, "new@example.com", "tok-123", "Acme Hair", "staff")
+    provider = RecordingProvider(TransientEmailError("resend 503"))
+    worker = make_worker(provider)
+
+    def rows(tenant):
+        with tenant_session(tenant, bind=app_engine) as s:
+            return s.execute(text("SELECT channel, template, recipient, status, attempts FROM notification_log")).all()
+
+    assert worker.run_once(timeout=0.1) == "retry"
+    assert rows(tid) == [("email", "invitation", "new@example.com", "retrying", 1)]
+    make_due()
+    assert worker.run_once(timeout=0.1) == "sent"
+    assert rows(tid) == [("email", "invitation", "new@example.com", "sent", 2)]
+    assert rows(other) == []
+    (message,) = provider.sent
+    assert "/accept-invite#token=tok-123" in message.text and "/accept-invite#token=tok-123" in message.html
+    assert "Acme Hair" in message.text and "a staff member" in message.text
+
+
+def test_dead_lettered_invitation_keeps_no_link(make_tenant):
+    queue_invitation_email(make_tenant(), "new@example.com", "tok-secret", "Acme", "manager")
+    make_worker(RecordingProvider(PermanentEmailError("bad"))).run_once(timeout=0.1)
+    assert "tok-secret" not in json.dumps(dead_letters())
 
 
 def test_notification_log_isolated_by_tenant(app_engine, make_tenant):

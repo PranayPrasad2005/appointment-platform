@@ -91,6 +91,8 @@ const serverController: SessionController = {
   selectTenant: browserOnly,
   switchTenant: browserOnly,
   logout: browserOnly,
+  acceptInvitationWithPassword: browserOnly,
+  leaveBusiness: browserOnly,
   reloadMe: browserOnly,
   dispose: () => {},
 };

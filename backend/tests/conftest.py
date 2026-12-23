@@ -10,6 +10,10 @@ from sqlalchemy import create_engine, text
 
 ROOT = pathlib.Path(__file__).resolve().parents[2]
 OWNER_URL = os.environ.get("TEST_OWNER_URL", "postgresql+psycopg://postgres@localhost:5432/platform_test")
+# Its name must contain "test": the database is dropped and recreated. Two runs with
+# different names (and TEST_APP_URL, TEST_REDIS_URL to match) do not disturb each other.
+DB_NAME = OWNER_URL.rsplit("/", 1)[1]
+assert "test" in DB_NAME and DB_NAME.replace("_", "").isalnum(), DB_NAME
 APP_URL = os.environ.get("TEST_APP_URL", "postgresql+psycopg://app_user:app_password@localhost:5432/platform_test")
 
 # Database 15 keeps test jobs away from development data in database 0.
@@ -24,8 +28,8 @@ os.environ["REDIS_URL"] = REDIS_URL
 def owner_engine():
     admin = create_engine(OWNER_URL.rsplit("/", 1)[0] + "/postgres", isolation_level="AUTOCOMMIT")
     with admin.connect() as c:
-        c.execute(text("DROP DATABASE IF EXISTS platform_test WITH (FORCE)"))
-        c.execute(text("CREATE DATABASE platform_test"))
+        c.execute(text(f"DROP DATABASE IF EXISTS {DB_NAME} WITH (FORCE)"))
+        c.execute(text(f"CREATE DATABASE {DB_NAME}"))
         c.execute(text((ROOT / "infra/postgres/roles.sql").read_text()))
     env = {**os.environ}
     # Run Alembic with this interpreter, so it uses the same venv as pytest
@@ -141,3 +145,10 @@ def member(make_tenant, make_user, add_member):
         return SimpleNamespace(tenant_id=tid, user_id=uid, headers={"Authorization": f"Bearer {token}"})
 
     return _member
+
+
+@pytest.fixture()
+def team(api, owner_engine, make_tenant, make_user, add_member, email_jobs):
+    from team_helpers import Team
+
+    return Team(api, owner_engine, make_tenant, make_user, add_member, email_jobs)

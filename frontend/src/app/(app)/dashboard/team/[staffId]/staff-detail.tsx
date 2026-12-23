@@ -66,7 +66,7 @@ export function StaffDetail({ staffId }: { staffId: string }) {
           staff.active
             ? staff.user_id
               ? "Their login sees their own bookings."
-              : "They have no login of their own yet. Inviting team members comes in a later update."
+              : "They have no login of their own. Invite them under Members on the Team page, or choose a login with Edit."
             : "Inactive: customers cannot book them. Their past bookings stay."
         }
         action={can.manage ? <StaffActions staff={staff} timezone={timezone} /> : undefined}
@@ -98,7 +98,7 @@ function BackLink() {
 function StaffActions({ staff, timezone }: { staff: Staff; timezone: string | undefined }) {
   const update = useUpdateStaff(staff.id);
   const toast = useToast();
-  const [renaming, setRenaming] = useState(false);
+  const [editing, setEditing] = useState(false);
   const [deactivating, setDeactivating] = useState(false);
 
   async function reactivate() {
@@ -112,8 +112,8 @@ function StaffActions({ staff, timezone }: { staff: Staff; timezone: string | un
 
   return (
     <>
-      <Button variant="secondary" onClick={() => setRenaming(true)}>
-        Rename
+      <Button variant="secondary" onClick={() => setEditing(true)}>
+        Edit
       </Button>
       {staff.active ? (
         <Button variant="secondary" onClick={() => setDeactivating(true)}>
@@ -124,17 +124,18 @@ function StaffActions({ staff, timezone }: { staff: Staff; timezone: string | un
           Reactivate
         </Button>
       )}
-      <Dialog open={renaming} onOpenChange={setRenaming}>
-        {renaming && (
-          <DialogContent title={`Rename ${staff.name}`}>
+      <Dialog open={editing} onOpenChange={setEditing}>
+        {editing && (
+          <DialogContent title={`Edit ${staff.name}`}>
             <StaffNameForm
-              initial={staff.name}
-              submitLabel="Save name"
+              initial={staff}
+              submitLabel="Save"
               pending={update.isPending}
-              onSubmit={async (name) => {
-                if (name !== staff.name) await update.mutateAsync({ name });
-                toast({ title: "Name saved", tone: "success" });
-                setRenaming(false);
+              onSubmit={async ({ name, user_id }) => {
+                const changes = { ...(name !== staff.name ? { name } : {}), ...(user_id !== staff.user_id ? { user_id } : {}) };
+                if (Object.keys(changes).length) await update.mutateAsync(changes);
+                toast({ title: "Saved", tone: "success" });
+                setEditing(false);
               }}
             />
           </DialogContent>

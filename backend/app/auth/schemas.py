@@ -4,6 +4,8 @@ from typing import Literal
 
 from pydantic import BaseModel, EmailStr, Field
 
+from ..names import BusinessName
+
 # 128 caps the work one request can force on Argon2; 10 is the minimum length.
 Password = Field(min_length=10, max_length=128)
 
@@ -11,7 +13,7 @@ Password = Field(min_length=10, max_length=128)
 class SignupIn(BaseModel):
     email: EmailStr
     password: str = Password
-    business_name: str = Field(min_length=1, max_length=100)
+    business_name: BusinessName
 
 
 class SignupOut(BaseModel):

@@ -3,7 +3,7 @@ import { QueryClient } from "@tanstack/react-query";
 import { afterEach, describe, expect, it, vi } from "vitest";
 
 import { createAuthChannel, type AuthChannel } from "@/lib/api/broadcast";
-import { clientStack, fakeServer, tenants, type FakeServer } from "@/test/fake-api";
+import { clientStack, fakeServer, json, sessionFor, tenants, type FakeServer } from "@/test/fake-api";
 
 import { createSessionController, type SessionController } from "./controller";
 
@@ -171,6 +171,83 @@ describe("session controller", () => {
       expect(state.status === "signed-in" && state.me.tenant.id).toBe(tenants.B.id);
     });
     expect(second.queryClient.getQueryData(["tenant", tenants.A.id, "customers"])).toBeUndefined();
+  });
+
+  it("a removed member is signed out, with the cache cleared, at the next request", async () => {
+    const server = fakeServer();
+    const t = tab(server, uniqueChannel());
+    await signInTo(t, "A");
+    t.queryClient.setQueryData(["tenant", tenants.A.id, "customers"], ["Priya"]);
+    // Removal: the API refuses the unexpired access token, and the refresh token is gone.
+    const handle = server.handle;
+    server.handle = async (request) =>
+      new URL(request.url).pathname === "/services" ? json(401, { detail: "no longer a member of this tenant" }) : handle(request);
+    server.cookieTenant = null;
+
+    const { api } = clientStack(server, t.store);
+    expect((await api.GET("/services")).response.status).toBe(401);
+
+    expect(t.store.get()).toBeNull();
+    expect(t.queryClient.getQueryCache().getAll()).toHaveLength(0);
+    expect(t.controller.getState()).toEqual({ status: "signed-out" });
+  });
+
+  it("accepting an invitation with the password starts a session in that business, with an empty cache", async () => {
+    const server = fakeServer();
+    const handle = server.handle;
+    let sent: unknown;
+    server.handle = async (request) => {
+      if (new URL(request.url).pathname !== "/auth/invitations/accept-login") return handle(request);
+      sent = await request.json();
+      server.cookieTenant = "B";
+      return json(200, sessionFor("B"));
+    };
+    const t = tab(server, uniqueChannel());
+    t.queryClient.setQueryData(["left over"], "x");
+    const accepted = vi.fn();
+    await t.controller.acceptInvitationWithPassword("tok", "a long password", accepted);
+    expect(sent).toEqual({ token: "tok", password: "a long password" });
+    expect(accepted).toHaveBeenCalledOnce();
+    expect(t.queryClient.getQueryCache().getAll()).toHaveLength(0);
+    const state = t.controller.getState();
+    expect(state.status === "signed-in" && state.me.tenant.id).toBe(tenants.B.id);
+  });
+
+  it("a wrong password for an invitation is not sent twice and does not touch the session", async () => {
+    const server = fakeServer();
+    const handle = server.handle;
+    let tries = 0;
+    server.handle = async (request) => {
+      if (new URL(request.url).pathname !== "/auth/invitations/accept-login") return handle(request);
+      tries++;
+      return json(403, { detail: "that password is not right", code: "wrong_password" });
+    };
+    const t = tab(server, uniqueChannel());
+    const accepted = vi.fn();
+    await expect(t.controller.acceptInvitationWithPassword("tok", "nope", accepted)).rejects.toMatchObject({ code: "wrong_password" });
+    expect(tries).toBe(1);
+    expect(accepted).not.toHaveBeenCalled();
+    expect(server.calls).not.toContain("POST /auth/refresh");
+  });
+
+  it("leaving a business signs out every tab; a refusal keeps the session", async () => {
+    const server = fakeServer();
+    const handle = server.handle;
+    let answer = json(409, { detail: "a business needs an owner", code: "last_owner" });
+    server.handle = async (request) => (new URL(request.url).pathname === "/members/leave" ? answer : handle(request));
+    const name = uniqueChannel();
+    const first = tab(server, name);
+    const second = tab(server, name);
+    await signInTo(first, "A");
+    await second.controller.restore();
+
+    await expect(first.controller.leaveBusiness()).rejects.toMatchObject({ code: "last_owner" });
+    expect(first.controller.getState().status).toBe("signed-in");
+
+    answer = new Response(null, { status: 204 });
+    await first.controller.leaveBusiness();
+    expect(first.controller.getState()).toEqual({ status: "signed-out" });
+    await vi.waitFor(() => expect(second.controller.getState()).toEqual({ status: "signed-out" }));
   });
 
   it("restore ends signed out when there is no session, or no answer", async () => {

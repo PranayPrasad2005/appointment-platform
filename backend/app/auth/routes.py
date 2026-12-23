@@ -21,7 +21,8 @@ from ..email.jobs import (
 from ..net import client_ip as _client_ip
 from . import limits, service
 from .deps import CurrentUser, current_user
-from .passwords import hash_password, needs_rehash, verify_password
+from .login import check_password
+from .passwords import hash_password
 from .schemas import (
     DetailOut,
     ForgotPasswordIn,
@@ -71,7 +72,7 @@ def _session_out(user_id: uuid.UUID, tenant: TenantOut) -> SessionOut:
     )
 
 
-def _start_session(response: Response, user_id: uuid.UUID, tenant: TenantOut) -> SessionOut:
+def start_session(response: Response, user_id: uuid.UUID, tenant: TenantOut) -> SessionOut:
     """Access token in the body; refresh token only in an HttpOnly cookie."""
     _set_refresh_cookie(response, service.issue_refresh_token(user_id, tenant.id))
     return _session_out(user_id, tenant)
@@ -107,27 +108,14 @@ def signup(body: SignupIn, request: Request) -> SignupOut:
 
 @router.post("/login")
 def login(body: LoginIn, request: Request, response: Response) -> SessionOut | TenantChoiceOut:
-    # Limits first, so a blocked attempt costs no Argon2 work.
-    ip = _client_ip(request)
-    ratelimit.hit(limits.LOGIN_PER_IP, ip)
-    ratelimit.check(limits.LOGIN_FAILURES_PER_PAIR, limits.pair(body.email, ip))
-    ratelimit.check(limits.LOGIN_FAILURES_PER_EMAIL, body.email)
-
-    user_id, stored_hash = service.find_login(body.email)
-    # Exactly one Argon2 verify whether or not the email exists (dummy hash if not).
-    if not verify_password(stored_hash, body.password):
-        ratelimit.record(limits.LOGIN_FAILURES_PER_PAIR, limits.pair(body.email, ip))
-        ratelimit.record(limits.LOGIN_FAILURES_PER_EMAIL, body.email)
+    user_id = check_password(body.email, _client_ip(request), body.password)
+    if user_id is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="invalid email or password")
-    ratelimit.reset(limits.LOGIN_FAILURES_PER_PAIR, limits.pair(body.email, ip))
-    if needs_rehash(stored_hash):
-        service.update_hash_after_rehash(user_id, hash_password(body.password))
-
     tenants = service.user_tenants(user_id)
     if not tenants:
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="no workspace for this account")
     if len(tenants) == 1:
-        return _start_session(response, user_id, tenants[0])
+        return start_session(response, user_id, tenants[0])
     return TenantChoiceOut(selection_token=create_selection_token(user_id), tenants=tenants)
 
 
@@ -145,7 +133,7 @@ def select_tenant(body: SelectTenantIn, response: Response) -> SessionOut:
     tenant = next((t for t in service.user_tenants(user_id) if t.id == body.tenant_id), None)
     if tenant is None:
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="not a member of that tenant")
-    return _start_session(response, user_id, tenant)
+    return start_session(response, user_id, tenant)
 
 
 @router.get("/me")
@@ -195,7 +183,7 @@ def switch_tenant(
         raise HTTPException(status.HTTP_403_FORBIDDEN, detail="not a member of that tenant")
     if refresh_token:
         service.revoke_refresh_token(refresh_token)
-    return _start_session(response, user.user_id, tenant)
+    return start_session(response, user.user_id, tenant)
 
 
 @router.post(

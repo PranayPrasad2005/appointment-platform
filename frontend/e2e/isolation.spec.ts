@@ -1,11 +1,10 @@
 /** Journeys 5 and 6: one business's data never shows in another's session. */
 import type { Page } from "@playwright/test";
 
-import { createBooking, createReadyBusiness } from "./support/api";
+import { call, createBooking, createReadyBusiness, INVITATION_SUBJECT, linkIn, waitForEmail } from "./support/api";
 import { businessDay } from "./support/dates";
 import { API_URL } from "./support/env";
-import { expect, expectToday, goTo, logIn, test } from "./support/fixtures";
-import { addOwnerMembership } from "./support/stores";
+import { expect, expectToday, goTo, logIn, openPage, test } from "./support/fixtures";
 
 /** Collects every API response body the page receives from now on: data can leak without being shown. */
 function recordApiBodies(page: Page) {
@@ -84,7 +83,8 @@ test("business B cannot see business A's bookings, customers or team", async ({ 
 test("switching business leaves nothing of the first one behind", async ({ openBrowser, watch }) => {
   const first = await createReadyBusiness("First");
   const second = await createReadyBusiness("Second");
-  await addOwnerMembership(second.tenantId, first.userId); // until the invite flow exists
+  await call("POST", "/invitations", { token: second.token, body: { email: first.email, role: "manager" } });
+  const invitation = linkIn(await waitForEmail(first.email, INVITATION_SUBJECT), "/accept-invite");
   const inFirst = await createBooking(first, "First");
   const inSecond = await createBooking(second, "Second");
   // Not the business's name: the user belongs to both, and the menu lists them.
@@ -96,6 +96,18 @@ test("switching business leaves nothing of the first one behind", async ({ openB
   const expectNothingOfFirst = async () => {
     for (const secret of secrets) await expect(page.locator("body")).not.toContainText(secret);
   };
+
+  await test.step("accept the second business's invitation while logged in to the first", async () => {
+    await logIn(page, first);
+    await expectToday(page);
+    await openPage(page, invitation);
+    await page.getByRole("button", { name: "Accept invitation" }).click();
+    await expectToday(page);
+    await expect(page.getByRole("complementary").getByText(second.name)).toBeVisible(); // straight into the new one
+    await menu.click();
+    await page.getByRole("menuitem", { name: "Log out" }).click();
+    await expect(page.getByRole("heading", { name: "Welcome back" })).toBeVisible();
+  });
 
   await test.step("choose the first business at login, and fill the cache", async () => {
     await logIn(page, first);

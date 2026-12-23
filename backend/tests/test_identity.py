@@ -15,6 +15,8 @@ AUTH_FUNCTIONS = {
     "auth_consume_token",
     "auth_rotate_refresh",
     "auth_revoke_refresh",
+    "auth_find_invitation",
+    "auth_consume_invitation",
 }
 
 
@@ -262,6 +264,69 @@ def test_auth_user_tenants_reads_user_from_context(app_engine, make_tenant, make
     assert set(rows) == {(a, "owner"), (b, "staff")}
     with scoped_session(bind=app_engine) as s:
         assert s.execute(text("SELECT * FROM auth_user_tenants()")).all() == []
+
+
+def add_invitation(engine, tenant_id, email, role="staff", minutes=60):
+    h = new_hash()
+    with tenant_session(tenant_id, bind=engine) as s:
+        s.execute(
+            text(
+                "INSERT INTO invitations (tenant_id, email, role, token_hash, expires_at) "
+                "VALUES (:t, :e, :r, :h, now() + make_interval(mins => :m))"
+            ),
+            {"t": tenant_id, "e": email, "r": role, "h": h, "m": minutes},
+        )
+    return h
+
+
+def test_auth_find_invitation_returns_minimal_columns_and_changes_nothing(app_engine, make_tenant, make_user):
+    make_user(email="Has.Account@example.com")
+    known = add_invitation(app_engine, make_tenant(), "has.account@EXAMPLE.com")
+    unknown = add_invitation(app_engine, make_tenant(), "nobody-yet@example.com", role="manager")
+    expired = add_invitation(app_engine, make_tenant(), "late@example.com", minutes=-1)
+
+    def find(h):
+        with scoped_session(bind=app_engine) as s:
+            return s.execute(text("SELECT * FROM auth_find_invitation(:h)"), {"h": h}).mappings().all()
+
+    for _ in range(2):
+        assert find(known) == [
+            {"tenant_name": "Test business", "email": "has.account@EXAMPLE.com", "role": "staff", "has_account": True}
+        ]
+    assert find(unknown)[0]["has_account"] is False
+    assert find(expired) == [] and find(new_hash()) == []
+
+
+def test_auth_consume_invitation_works_once_and_not_after_expiry(app_engine, make_tenant):
+    tid = make_tenant()
+    good, late = add_invitation(app_engine, tid, "a@example.com"), add_invitation(app_engine, tid, "b@example.com", minutes=-1)
+
+    def consume_invitation(h):
+        with scoped_session(bind=app_engine) as s:
+            return s.execute(text("SELECT * FROM auth_consume_invitation(:h)"), {"h": h}).mappings().all()
+
+    (row,) = consume_invitation(good)
+    assert set(row) == {"id", "tenant_id", "email", "role", "staff_member_id"} and row["tenant_id"] == tid
+    assert consume_invitation(good) == [] and consume_invitation(late) == []
+
+
+def test_invitations_are_isolated_by_tenant_and_never_for_an_owner(app_engine, make_tenant):
+    a, b = make_tenant(), make_tenant()
+    add_invitation(app_engine, a, "a@example.com")
+    with scoped_session(bind=app_engine) as s:
+        assert s.execute(text("SELECT count(*) FROM invitations")).scalar_one() == 0
+    with tenant_session(b, bind=app_engine) as s:
+        assert s.execute(text("SELECT count(*) FROM invitations")).scalar_one() == 0
+        assert s.execute(text("UPDATE invitations SET status = 'revoked'")).rowcount == 0
+    for sql in (
+        # another tenant's row; an owner invitation; reading the hash; changing the role later
+        "INSERT INTO invitations (tenant_id, email, role, token_hash, expires_at) VALUES (:a, 'x@example.com', 'staff', 'h1', now())",
+        "INSERT INTO invitations (tenant_id, email, role, token_hash, expires_at) VALUES (:b, 'x@example.com', 'owner', 'h2', now())",
+        "SELECT token_hash FROM invitations WHERE tenant_id IN (:a, :b)",
+        "UPDATE invitations SET role = 'manager' WHERE tenant_id IN (:a, :b)",
+    ):
+        with pytest.raises(DBAPIError), tenant_session(b, bind=app_engine) as s:
+            s.execute(text(sql), {k: v for k, v in {"a": a, "b": b}.items() if f":{k}" in sql})
 
 
 # --- reset and verification tokens -----------------------------------------

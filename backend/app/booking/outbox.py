@@ -16,6 +16,10 @@ BOOKING_CREATED = "booking.created"
 BOOKING_CANCELLED = "booking.cancelled"
 BOOKING_COMPLETED = "booking.completed"  # Phase 4: review request
 BOOKING_NO_SHOW = "booking.no_show"  # Phase 4: no-show follow-up
+# Team changes (app/team). Same rule: ids and roles, never the email address.
+MEMBER_INVITED = "member.invited"
+MEMBER_JOINED = "member.joined"
+MEMBER_REMOVED = "member.removed"  # payload "reason": removed or left
 STATUS_EVENTS = {"completed": BOOKING_COMPLETED, "no_show": BOOKING_NO_SHOW}
 
 

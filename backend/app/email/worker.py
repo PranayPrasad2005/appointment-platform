@@ -18,8 +18,9 @@ reset_password email; for no account, do nothing).
 The job id is also sent to the provider as an idempotency key, which covers the
 gap between "provider accepted it" and "worker marked it done".
 
-Every outcome (sent, retrying, dead) is recorded in auth_email_log, as the user
-the email concerns (user_session), so RLS applies to the worker too.
+Every outcome (sent, retrying, dead) is recorded, under RLS like everything
+else: in auth_email_log as the user the email concerns (payload "user_id"), or
+in notification_log as the business that sent it (payload "tenant_id").
 
 Single worker until Phase 8: recovery on start re-queues everything in
 queue:email:processing, which is only safe if no other worker is mid-send.
@@ -39,7 +40,7 @@ import redis
 from sqlalchemy import text
 
 from ..auth import service as auth_service
-from ..db import user_session
+from ..db import tenant_session, user_session
 from ..queue import EMAIL_QUEUE, redis_client
 from .jobs import PASSWORD_RESET_REQUESTED, queue_reset_email
 from .providers import EmailMessage, EmailProvider, PermanentEmailError, TransientEmailError, provider_from_settings
@@ -249,7 +250,9 @@ class EmailWorker:
             job_id = job["id"]
             payload = job["payload"]
             template, to, context = payload["template"], payload["to"], payload["context"]
-            user_id = uuid.UUID(payload["user_id"])
+            owner = _job_owner(job)
+            if owner is None:
+                raise ValueError("no user_id or tenant_id")
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
             return self._dead({}, f"malformed job: {exc!r}")
 
@@ -277,7 +280,7 @@ class EmailWorker:
 
         self.r.set(DONE_PREFIX + job_id, provider_id, ex=DONE_TTL)
         log.info("sent email job %s (%s) via %s as %s", job_id, template, self.provider.name, provider_id)
-        self._record(user_id, job, "sent", job.get("attempts", 0) + 1, provider_message_id=provider_id)
+        self._record(owner, job, "sent", job.get("attempts", 0) + 1, provider_message_id=provider_id)
         return "sent"
 
     def _retry_or_dead(self, job: dict, error: str) -> str:
@@ -288,9 +291,9 @@ class EmailWorker:
         due = self.clock() + backoff_seconds(attempts, self.jitter)
         self.r.zadd(DELAYED, {json.dumps(job): due})
         log.warning("email job %s failed (attempt %d), retrying at %.0f: %s", job["id"], attempts, due, error)
-        user_id = _job_user(job)
-        if user_id is not None:  # reset requests name an address, not a user
-            self._record(user_id, job, "retrying", attempts, error=error)
+        owner = _job_owner(job)
+        if owner is not None:  # reset requests name an address, not a user
+            self._record(owner, job, "retrying", attempts, error=error)
         return "retry"
 
     def _dead(self, job: dict, error: str) -> str:
@@ -308,32 +311,38 @@ class EmailWorker:
         }
         self.r.lpush(DEAD, json.dumps(entry))
         log.error("email job %s dead-lettered: %s", entry["id"], error)
-        user_id = _job_user(job)
-        if user_id is not None:  # malformed jobs and reset requests name no user
-            self._record(user_id, job, "dead", entry["attempts"], error=error)
+        owner = _job_owner(job)
+        if owner is not None:  # malformed jobs and reset requests name nobody
+            self._record(owner, job, "dead", entry["attempts"], error=error)
         return "dead"
 
     def _record(
         self,
-        user_id: uuid.UUID,
+        owner: tuple[str, uuid.UUID],
         job: dict,
         status: str,
         attempts: int,
         provider_message_id: str | None = None,
         error: str | None = None,
     ) -> None:
-        """Upsert this job's auth_email_log row. A failure here never blocks sending."""
+        """Upsert this job's row in its owner's log. A failure here never blocks sending."""
+        column, owner_id = owner
+        by_tenant = column == "tenant_id"
+        table = "notification_log" if by_tenant else "auth_email_log"
+        channel = {"channel": "email"} if by_tenant else {}
+        conflict = "tenant_id, job_id" if by_tenant else "job_id"
+        extra_column, extra_value = ("channel, ", ":channel, ") if by_tenant else ("", "")
         try:
-            with user_session(user_id) as s:
+            with (tenant_session if by_tenant else user_session)(owner_id) as s:
                 s.execute(
                     text(
-                        """
-                        INSERT INTO auth_email_log
-                            (user_id, job_id, template, recipient, status, attempts, provider,
+                        f"""
+                        INSERT INTO {table}
+                            ({column}, {extra_column}job_id, template, recipient, status, attempts, provider,
                              provider_message_id, last_error)
-                        VALUES (:user_id, :job_id, :template, :recipient, :status, :attempts, :provider,
+                        VALUES (:owner_id, {extra_value}:job_id, :template, :recipient, :status, :attempts, :provider,
                                 :provider_message_id, :error)
-                        ON CONFLICT (job_id) DO UPDATE SET
+                        ON CONFLICT ({conflict}) DO UPDATE SET
                             status = EXCLUDED.status,
                             attempts = EXCLUDED.attempts,
                             provider_message_id = EXCLUDED.provider_message_id,
@@ -342,7 +351,8 @@ class EmailWorker:
                         """
                     ),
                     {
-                        "user_id": user_id,
+                        "owner_id": owner_id,
+                        **channel,
                         "job_id": job["id"],
                         "template": job["payload"]["template"],
                         "recipient": job["payload"]["to"],
@@ -354,13 +364,18 @@ class EmailWorker:
                     },
                 )
         except Exception:
-            log.exception("could not record email job %s in auth_email_log", job.get("id"))
+            log.exception("could not record email job %s in %s", job.get("id"), table)
 
 
-def _job_user(job: dict) -> uuid.UUID | None:
+def _job_owner(job: dict) -> tuple[str, uuid.UUID] | None:
+    """Whose log the job belongs in: ("tenant_id" or "user_id", its value)."""
+    payload = job.get("payload")
+    if not isinstance(payload, dict):
+        return None
+    column = "tenant_id" if "tenant_id" in payload else "user_id"
     try:
-        return uuid.UUID(job["payload"]["user_id"])
-    except (KeyError, TypeError, ValueError):
+        return column, uuid.UUID(payload[column])
+    except (KeyError, TypeError, ValueError, AttributeError):
         return None
 
 

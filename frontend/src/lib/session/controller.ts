@@ -51,6 +51,13 @@ export interface SessionController {
   /** While signed in: move this session to another of the user's businesses. */
   switchTenant(tenantId: string): Promise<void>;
   logout(): Promise<void>;
+  /**
+   * From an invitation: log in as the invited address and join, in one request.
+   * `onAccepted` runs once the server has agreed, before the session loads.
+   */
+  acceptInvitationWithPassword(token: string, password: string, onAccepted: () => void): Promise<void>;
+  /** Leave the current business. Ends signed out, in every tab. Throws, still signed in, if refused. */
+  leaveBusiness(): Promise<void>;
   /** Re-reads /auth/me, e.g. after the email address was verified. */
   reloadMe(): Promise<void>;
   dispose(): void;
@@ -142,6 +149,17 @@ export function createSessionController(deps: SessionControllerDeps): SessionCon
     }
   }
 
+  async function logout() {
+    try {
+      await unwrap(api.POST("/auth/logout"));
+    } catch {
+      // Signed out here either way; the server-side token expires on its own.
+    } finally {
+      signedOutLocally();
+      channel.post({ type: "logout" });
+    }
+  }
+
   return {
     getState: () => state,
     subscribe(listener) {
@@ -171,15 +189,15 @@ export function createSessionController(deps: SessionControllerDeps): SessionCon
       const session = await unwrap(api.POST("/auth/switch-tenant", { body: { tenant_id: tenantId } }));
       await adopt(session); // new token, empty cache, broadcast to the other tabs, fresh /auth/me
     },
-    async logout() {
-      try {
-        await unwrap(api.POST("/auth/logout"));
-      } catch {
-        // Signed out here either way; the server-side token expires on its own.
-      } finally {
-        signedOutLocally();
-        channel.post({ type: "logout" });
-      }
+    logout,
+    async acceptInvitationWithPassword(token, password, onAccepted) {
+      const session = await unwrap(api.POST("/auth/invitations/accept-login", { body: { token, password } }));
+      onAccepted();
+      await adopt(session);
+    },
+    async leaveBusiness() {
+      await unwrap(api.POST("/members/leave"));
+      await logout(); // the server already ended the session; this drops the cookie, cache and other tabs
     },
     reloadMe: loadMe,
     dispose() {

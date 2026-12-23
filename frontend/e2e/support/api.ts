@@ -48,6 +48,9 @@ export async function waitForEmail(address: string, subject: string): Promise<Em
   return found!;
 }
 
+/** The subject of every invitation. It never names the business, which its owner chose freely. */
+export const INVITATION_SUBJECT = "You are invited to join a team on Hourloom";
+
 /** The link in an email, checked to carry its token in the fragment, not the query string. */
 export function linkIn(email: Email, path: string): string {
   const link = /https?:\/\/\S+/.exec(email.text)?.[0] ?? "";
@@ -97,22 +100,28 @@ export async function createReadyBusiness(label: string): Promise<ReadyBusiness>
     token,
     body: { name: `${label} Haircut ${id}`, duration_minutes: 45, buffer_minutes: 0, price_minor: 49950 },
   });
-  const person = await call<Schemas["StaffOut"]>("POST", "/staff", { token, body: { name: `${label} Stylist ${id}` } });
-  const staff = await call<Schemas["StaffOut"]>("PUT", `/staff/${person.id}/services`, { token, body: { service_ids: [service.id] } });
+  return { ...business, service, staff: await createStaff(token, service.id, `${label} Stylist ${id}`) };
+}
+
+/** Someone who offers this service, 09:00-17:00 every day. */
+export async function createStaff(token: string, serviceId: string, name: string): Promise<Schemas["StaffOut"]> {
+  const person = await call<Schemas["StaffOut"]>("POST", "/staff", { token, body: { name } });
+  const staff = await call<Schemas["StaffOut"]>("PUT", `/staff/${person.id}/services`, { token, body: { service_ids: [serviceId] } });
   await call("PUT", `/staff/${person.id}/hours`, {
     token,
     body: { intervals: [1, 2, 3, 4, 5, 6, 7].map((weekday) => ({ weekday, start_time: "09:00", end_time: "17:00" })) },
   });
-  return { ...business, service, staff };
+  return staff;
 }
 
 /** A booking three days ahead at 11:00, by a customer whose name says whose they are. */
-export async function createBooking(business: ReadyBusiness, label: string): Promise<Schemas["BookingOut"]> {
+export async function createBooking(business: ReadyBusiness, label: string, staffId?: string): Promise<Schemas["BookingOut"]> {
   return call<Schemas["BookingOut"]>("POST", "/bookings", {
     token: business.token,
     headers: { "Idempotency-Key": randomUUID() },
     body: {
       service_id: business.service.id,
+      ...(staffId ? { staff_id: staffId } : {}),
       start_at: businessInstant(businessDay(3), "11:00").toISOString(),
       customer: { name: `${label} Customer ${unique()}`, phone: uniquePhone() },
     },

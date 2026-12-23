@@ -10,6 +10,7 @@ from fastapi import Depends, FastAPI
 from fastapi.testclient import TestClient
 from sqlalchemy import text
 
+from app.auth import login as login_module
 from app.auth import routes
 from app.auth.deps import CurrentUser, require_role
 from app.auth.passwords import hash_password
@@ -239,13 +240,13 @@ def test_wrong_password_and_unknown_email_get_the_same_answer(client):
 
 def test_unknown_email_runs_the_dummy_argon2_verify(client, monkeypatch):
     calls = []
-    real = routes.verify_password
+    real = login_module.verify_password
 
     def spy(stored_hash, password):
         calls.append(stored_hash)
         return real(stored_hash, password)
 
-    monkeypatch.setattr(routes, "verify_password", spy)
+    monkeypatch.setattr(login_module, "verify_password", spy)
     assert login(client, new_email()).status_code == 401
     assert calls == [None]  # one verify, against the dummy hash inside verify_password
 

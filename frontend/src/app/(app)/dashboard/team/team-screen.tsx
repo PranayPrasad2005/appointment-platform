@@ -20,6 +20,7 @@ import type { Staff } from "@/lib/api/types";
 import { todayKey } from "@/lib/format/datetime";
 import { useCan } from "@/lib/session/me";
 
+import { MembersSection } from "./members-section";
 import { StaffNameForm } from "./staff-name-form";
 import { TimeOffList } from "./time-off";
 
@@ -77,6 +78,8 @@ export function TeamScreen() {
         <TimeOffList noun="holiday" today={timezone ? todayKey(timezone) : undefined} timezone={timezone} readOnly={!can.manage} />
       </Section>
 
+      <MembersSection />
+
       <AddStaffDialog open={adding} onOpenChange={setAdding} />
     </>
   );
@@ -119,8 +122,8 @@ function AddStaffDialog({ open, onOpenChange }: { open: boolean; onOpenChange: (
           <StaffNameForm
             submitLabel="Add and set up"
             pending={create.isPending}
-            onSubmit={async (name) => {
-              const member = await create.mutateAsync(name);
+            onSubmit={async (values) => {
+              const member = await create.mutateAsync(values);
               toast({ title: `${member.name} added`, tone: "success" });
               onOpenChange(false);
               router.push(`/dashboard/team/${member.id}`);

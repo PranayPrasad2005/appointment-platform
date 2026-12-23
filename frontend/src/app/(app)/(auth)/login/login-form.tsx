@@ -11,6 +11,7 @@ import { RootError } from "@/components/auth/root-error";
 import { Button } from "@/components/ui/button";
 import { FormField } from "@/components/ui/form-field";
 import { Input } from "@/components/ui/input";
+import { ApiError } from "@/lib/api/errors";
 import { loginSchema, type LoginValues } from "@/lib/forms/auth-schemas";
 import { applyServerErrors } from "@/lib/forms/server-errors";
 import { useSession, useSessionController } from "@/lib/session/provider";
@@ -31,7 +32,10 @@ export function LoginForm() {
       const result = await controller.login(values.email, values.password);
       router.replace(result === "signed-in" ? "/dashboard" : "/choose-business");
     } catch (error) {
-      applyServerErrors(form, error);
+      // Right password, but no business: they were removed from it, or left it.
+      if (error instanceof ApiError && error.status === 403)
+        form.setError("root.server", { message: "You do not belong to a business at the moment. Ask its owner to invite you again." });
+      else applyServerErrors(form, error);
     }
   }
 

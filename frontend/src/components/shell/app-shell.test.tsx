@@ -21,6 +21,8 @@ function fakeController(): SessionController {
     selectTenant: vi.fn(),
     switchTenant: vi.fn().mockResolvedValue(undefined),
     logout: vi.fn().mockResolvedValue(undefined),
+    acceptInvitationWithPassword: vi.fn(),
+    leaveBusiness: vi.fn(),
     reloadMe: vi.fn(),
     dispose: vi.fn(),
   };

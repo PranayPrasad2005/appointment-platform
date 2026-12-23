@@ -24,6 +24,10 @@ const NO_REFRESH = [
   "/auth/verify-email",
   "/auth/forgot-password",
   "/auth/reset-password",
+  // Not /auth/invitations/accept: that one needs a session.
+  "/auth/invitations/lookup",
+  "/auth/invitations/accept-new",
+  "/auth/invitations/accept-login",
   "/public/",
 ];
 

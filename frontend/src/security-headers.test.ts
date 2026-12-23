@@ -74,7 +74,7 @@ describe("static security headers (next.config.ts)", () => {
     expect(nextConfig.poweredByHeader).toBe(false);
   });
 
-  it.each(["/reset-password", "/verify-email", "/book/asha-salon-1a2b3c/manage"])("sends no referrer from %s", async (path) => {
+  it.each(["/reset-password", "/verify-email", "/accept-invite", "/book/asha-salon-1a2b3c/manage"])("sends no referrer from %s", async (path) => {
     expect((await headersFor(path))["Referrer-Policy"]).toBe("no-referrer");
   });
 

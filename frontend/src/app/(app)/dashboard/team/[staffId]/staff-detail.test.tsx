@@ -48,6 +48,29 @@ describe("StaffDetail deactivation", () => {
     expect(await screen.findByText("Asha has no upcoming bookings.")).toBeInTheDocument();
   });
 
+  it("links a login from the members who have none yet, sending only what changed", async () => {
+    const member = { role: "staff", joined_at: "2026-12-01T00:00:00Z", staff_id: null, staff_name: null };
+    const { calls } = renderDashboard(<StaffDetail staffId={STAFF.id} />, {
+      routes: {
+        ...routes([]),
+        "GET /members": () =>
+          json(200, [
+            { ...member, user_id: "u-free", email: "free@example.com" },
+            { ...member, user_id: "u-taken", email: "taken@example.com", staff_id: "someone-else", staff_name: "Ben" },
+          ]),
+        [`PATCH /staff/${STAFF.id}`]: () => json(200, { ...STAFF, user_id: "u-free" }),
+      },
+    });
+    await userEvent.click(await screen.findByRole("button", { name: "Edit" }));
+    const picker = await screen.findByRole("combobox", { name: "Login" });
+    await vi.waitFor(() => expect(picker).toBeEnabled());
+    await userEvent.click(picker);
+    expect(screen.getAllByRole("option").map((o) => o.textContent)).toEqual(["No login", "free@example.com (Staff)"]);
+    await userEvent.click(screen.getByRole("option", { name: /free@example.com/ }));
+    await userEvent.click(screen.getByRole("button", { name: "Save" }));
+    await vi.waitFor(() => expect(calls.find((c) => c.route === `PATCH /staff/${STAFF.id}`)?.body).toEqual({ user_id: "u-free" }));
+  });
+
   it("shows a missing team member as not found", async () => {
     renderDashboard(<StaffDetail staffId={STAFF.id} />, {
       routes: { ...routes([]), [`GET /staff/${STAFF.id}`]: () => json(404, { detail: "not found", code: "not_found" }) },
@@ -58,6 +81,6 @@ describe("StaffDetail deactivation", () => {
   it("hides every write action from staff", async () => {
     renderDashboard(<StaffDetail staffId={STAFF.id} />, { role: "staff", routes: routes([]) });
     expect(await screen.findByRole("heading", { name: "Asha", level: 1 })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /Deactivate|Rename|Save services|Add time off/ })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Deactivate|Edit|Save services|Add time off/ })).not.toBeInTheDocument();
   });
 });

@@ -51,13 +51,17 @@ export function useHoursFor(staffIds: string[]) {
 function useInvalidateStaff() {
   const me = useMe();
   const queryClient = useQueryClient();
-  return () => queryClient.invalidateQueries({ queryKey: staffKey(me.tenant.id) });
+  return () =>
+    Promise.all([
+      queryClient.invalidateQueries({ queryKey: staffKey(me.tenant.id) }),
+      queryClient.invalidateQueries({ queryKey: tenantKey(me.tenant.id, "members") }), // members show who they are linked to
+    ]);
 }
 
 export function useCreateStaff() {
   const invalidate = useInvalidateStaff();
   return useMutation({
-    mutationFn: (name: string) => unwrap(api.POST("/staff", { body: { name, active: true } })),
+    mutationFn: (values: { name: string; user_id: string | null }) => unwrap(api.POST("/staff", { body: { ...values, active: true } })),
     onSuccess: invalidate,
   });
 }

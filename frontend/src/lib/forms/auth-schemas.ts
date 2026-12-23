@@ -16,11 +16,12 @@ const newPassword = z
 export const signupSchema = z.object({
   email,
   password: newPassword,
+  // Links and line breaks are refused by the server only (backend/app/names.py): one rule, in one place.
   business_name: z
     .string()
     .trim()
     .min(1, { error: "Enter your business name." })
-    .max(100, { error: "Use at most 100 characters." }),
+    .max(80, { error: "Use at most 80 characters." }),
 });
 export type SignupValues = z.infer<typeof signupSchema>;
 
@@ -30,6 +31,10 @@ export const loginSchema = z.object({
   password: z.string().min(1, { error: "Enter your password." }).max(128),
 });
 export type LoginValues = z.infer<typeof loginSchema>;
+
+/** Only a password: the address is fixed by the invitation. */
+export const passwordSchema = z.object({ password: loginSchema.shape.password });
+export type PasswordValues = z.infer<typeof passwordSchema>;
 
 export const forgotPasswordSchema = z.object({ email });
 export type ForgotPasswordValues = z.infer<typeof forgotPasswordSchema>;

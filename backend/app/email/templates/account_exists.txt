@@ -7,4 +7,6 @@ Someone just tried to create an account with this email address, but you already
 If it was you, there is no need to sign up again. Log in, or if you forgot your password, reset it here:
 $reset_url
 
+To add another business, use the same account: log in and choose "Create a business" in the account menu.
+
 If it was not you, ignore this email. Your account has not changed.

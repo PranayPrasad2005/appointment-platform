@@ -36,3 +36,7 @@ RECOVERY_PER_EMAIL = Limit("recovery:email", max=3, window=3600)
 # Switching business while signed in: per user. Each switch writes a refresh
 # token, so a runaway client must not be able to write them without limit.
 SWITCH_TENANT_PER_USER = Limit("switch-tenant:user", max=30, window=3600)
+
+# Creating another business: per user. Low, because each business brings its
+# own allowance of invitation emails (team/limits.py).
+CREATE_BUSINESS_PER_USER = Limit("create-business:user", max=3, window=24 * 3600)

@@ -14,8 +14,11 @@ from sqlalchemy import text
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
+from .. import ratelimit
 from ..config import settings
 from ..db import scoped_session, set_tenant, set_user, tenant_session, user_session
+from . import limits
+from .errors import BusinessNameTaken, EmailNotVerified
 from .schemas import TenantOut
 from .tokens import hash_token, new_opaque_token
 
@@ -42,7 +45,7 @@ def create_account(email: str, password_hash: str, business_name: str) -> tuple[
     Returns the new user's id and the raw verification token for the email.
     Raises EmailTaken, with nothing created, if the address is already registered.
     """
-    user_id, tenant_id = uuid.uuid4(), uuid.uuid4()
+    user_id = uuid.uuid4()
     now = datetime.now(UTC)
     try:
         with user_session(user_id) as s:
@@ -55,21 +58,49 @@ def create_account(email: str, password_hash: str, business_name: str) -> tuple[
                 {"id": user_id, "email": email.strip(), "h": password_hash, "now": now},
             )
             verify_token = _insert_verify_token(s, user_id, email.strip(), now)
-            # Then inside the new tenant (tenant_isolation policy on tenants and memberships).
-            set_tenant(s, tenant_id)
-            s.execute(
-                text("INSERT INTO tenants (id, slug, name) VALUES (:id, :slug, :name)"),
-                {"id": tenant_id, "slug": _slug(business_name), "name": business_name},
-            )
-            s.execute(
-                text("INSERT INTO memberships (tenant_id, user_id, role) VALUES (:t, :u, 'owner')"),
-                {"t": tenant_id, "u": user_id},
-            )
+            _insert_business(s, user_id, business_name)
     except IntegrityError as exc:
         if isinstance(exc.orig, pg_errors.UniqueViolation) and exc.orig.diag.constraint_name == "users_email_lower":
             raise EmailTaken from exc
         raise
     return user_id, verify_token
+
+
+def _insert_business(s: Session, user_id: uuid.UUID, name: str) -> uuid.UUID:
+    """A tenant with this user as its owner. The rest of the transaction runs inside the new tenant
+    (tenant_isolation policy on tenants and memberships)."""
+    tenant_id = uuid.uuid4()
+    set_tenant(s, tenant_id)
+    s.execute(
+        text("INSERT INTO tenants (id, slug, name) VALUES (:id, :slug, :name)"),
+        {"id": tenant_id, "slug": _slug(name), "name": name},
+    )
+    s.execute(
+        text("INSERT INTO memberships (tenant_id, user_id, role) VALUES (:t, :u, 'owner')"),
+        {"t": tenant_id, "u": user_id},
+    )
+    return tenant_id
+
+
+def create_business(user_id: uuid.UUID, name: str) -> TenantOut:
+    """Another business for someone who already has an account, in one transaction.
+
+    The user's own row is the lock: a second request waits there until this one
+    has committed, and then sees its business in the name check. NO KEY UPDATE,
+    so that rows referring to the user (a login writing its token) need not wait.
+    """
+    with user_session(user_id) as s:
+        verified = s.execute(
+            text("SELECT email_verified_at IS NOT NULL FROM users WHERE id = :u FOR NO KEY UPDATE"), {"u": user_id}
+        ).scalar_one()
+        if not verified:
+            raise EmailNotVerified
+        # Compared here, not with SQL lower(), whose result depends on the database's locale.
+        if any(t.role == "owner" and t.name.casefold() == name.casefold() for t in _tenants_of_user(s)):
+            raise BusinessNameTaken
+        # Last before the write, so a refused request uses nothing up.
+        ratelimit.hit(limits.CREATE_BUSINESS_PER_USER, str(user_id))
+        return TenantOut(id=_insert_business(s, user_id, name), name=name, role="owner")
 
 
 def find_login(email: str) -> tuple[uuid.UUID | None, str | None]:
@@ -86,7 +117,12 @@ def update_hash_after_rehash(user_id: uuid.UUID, new_hash: str) -> None:
 
 def user_tenants(user_id: uuid.UUID) -> list[TenantOut]:
     with user_session(user_id) as s:
-        rows = s.execute(text("SELECT tenant_id, tenant_name, role FROM auth_user_tenants()")).all()
+        return _tenants_of_user(s)
+
+
+def _tenants_of_user(s: Session) -> list[TenantOut]:
+    """The businesses of the session's app.user_id."""
+    rows = s.execute(text("SELECT tenant_id, tenant_name, role FROM auth_user_tenants()")).all()
     return [TenantOut(id=r.tenant_id, name=r.tenant_name, role=r.role) for r in rows]
 
 

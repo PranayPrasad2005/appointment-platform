@@ -76,6 +76,9 @@
                     },
                     {
                       "$ref": "#/components/schemas/TenantChoiceOut"
+                    },
+                    {
+                      "$ref": "#/components/schemas/NoBusinessOut"
                     }
                   ],
                   "title": "Response Login Auth Login Post"
@@ -248,6 +251,77 @@
           },
           "403": {
             "description": "Not a member of that tenant"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/auth/businesses": {
+      "post": {
+        "tags": [
+          "auth"
+        ],
+        "summary": "Create Business",
+        "description": "Create another business, owned by this user, and move the session to it.\n\nThe bearer token is an access token, or the selection token login gives to\nsomeone with no business. The refresh cookie sent along stops working.",
+        "operationId": "create_business_auth_businesses_post",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "refresh_token",
+            "in": "cookie",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "title": "Refresh Token"
+            }
+          }
+        ],
+        "requestBody": {
+          "required": true,
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/BusinessIn"
+              }
+            }
+          }
+        },
+        "responses": {
+          "201": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/SessionOut"
+                }
+              }
+            }
+          },
+          "403": {
+            "description": "email_not_verified"
+          },
+          "409": {
+            "description": "business_name_taken: this user already owns a business with that name"
           },
           "422": {
             "description": "Validation Error",
@@ -2844,7 +2918,7 @@
           "team"
         ],
         "summary": "Accept Login",
-        "description": "Has an account, not logged in: check the invited address's password, join, and start a session.\n\nOne step, because a person who belongs to no business (they were removed\nfrom their only one) cannot log in first.",
+        "description": "Has an account, not logged in: check the invited address's password, join, and start a session.\n\nOne step, because a person who belongs to no business (they were removed\nfrom their only one) gets no session from logging in first.",
         "operationId": "accept_login_auth_invitations_accept_login_post",
         "requestBody": {
           "content": {
@@ -3540,6 +3614,19 @@
             "slot_interval_minutes": 15
           }
         ]
+      },
+      "BusinessIn": {
+        "properties": {
+          "name": {
+            "type": "string",
+            "title": "Name"
+          }
+        },
+        "type": "object",
+        "required": [
+          "name"
+        ],
+        "title": "BusinessIn"
       },
       "CancelIn": {
         "properties": {
@@ -4313,6 +4400,26 @@
           "role"
         ],
         "title": "MemberPatch"
+      },
+      "NoBusinessOut": {
+        "properties": {
+          "status": {
+            "type": "string",
+            "const": "no_business",
+            "title": "Status",
+            "default": "no_business"
+          },
+          "selection_token": {
+            "type": "string",
+            "title": "Selection Token"
+          }
+        },
+        "type": "object",
+        "required": [
+          "selection_token"
+        ],
+        "title": "NoBusinessOut",
+        "description": "Correct password, but no business: they left it or were removed.\n\nNot a session. The token, sent as the bearer token, can only create a\nbusiness with POST /auth/businesses."
       },
       "PublicBookingIn": {
         "properties": {

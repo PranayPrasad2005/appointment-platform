@@ -104,6 +104,8 @@ def test_account_exists_template():
     out = render("account_exists", {"reset_url": "http://x/forgot-password"})
     assert out.subject == "Someone tried to sign up with your email"
     assert "http://x/forgot-password" in out.text and 'href="http://x/forgot-password"' in out.html
+    for body in (out.text, out.html):
+        assert "another business" in body and "log in" in body and "Create a business" in body
 
 
 @pytest.mark.parametrize("name, context", [("no_such_template", {}), ("verify_email", {}), ("../secrets", {})])

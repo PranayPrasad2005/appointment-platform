@@ -280,12 +280,6 @@ def test_login_upgrades_an_old_hash(client, owner_engine, make_tenant, make_user
     assert stored.startswith("$argon2id$v=19$m=65536,t=3,p=4$")
 
 
-def test_login_without_any_membership_is_refused(client, make_user):
-    email = new_email()
-    make_user(email=email, password_hash=hash_password(PASSWORD))
-    assert login(client, email).status_code == 403
-
-
 # --- login: several tenants -------------------------------------------------
 
 @pytest.fixture()

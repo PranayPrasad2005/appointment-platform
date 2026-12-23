@@ -1,4 +1,4 @@
-"""/auth routes: signup, login, tenant selection, refresh, logout and who-am-I.
+"""/auth routes: signup, login, tenant selection, creating a business, refresh, logout and who-am-I.
 
 Handlers are plain def functions: FastAPI runs them in a thread pool, so the
 ~50-100 ms Argon2 work does not block the event loop.
@@ -20,15 +20,17 @@ from ..email.jobs import (
 )
 from ..net import client_ip as _client_ip
 from . import limits, service
-from .deps import CurrentUser, current_user
+from .deps import CurrentUser, business_creator, current_user, selection_user
 from .login import check_password
 from .passwords import hash_password
 from .schemas import (
+    BusinessIn,
     DetailOut,
     ForgotPasswordIn,
     LoginIn,
     MeOut,
     MeTenantOut,
+    NoBusinessOut,
     ResetPasswordIn,
     SelectTenantIn,
     SessionOut,
@@ -39,7 +41,7 @@ from .schemas import (
     TenantOut,
     VerifyEmailIn,
 )
-from .tokens import InvalidAccessToken, create_access_token, create_selection_token, decode_selection_token
+from .tokens import InvalidAccessToken, create_access_token, create_selection_token
 
 router = APIRouter(prefix="/auth", tags=["auth"])
 
@@ -107,13 +109,13 @@ def signup(body: SignupIn, request: Request) -> SignupOut:
 
 
 @router.post("/login")
-def login(body: LoginIn, request: Request, response: Response) -> SessionOut | TenantChoiceOut:
+def login(body: LoginIn, request: Request, response: Response) -> SessionOut | TenantChoiceOut | NoBusinessOut:
     user_id = check_password(body.email, _client_ip(request), body.password)
     if user_id is None:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="invalid email or password")
     tenants = service.user_tenants(user_id)
     if not tenants:
-        raise HTTPException(status.HTTP_403_FORBIDDEN, detail="no workspace for this account")
+        return NoBusinessOut(selection_token=create_selection_token(user_id))
     if len(tenants) == 1:
         return start_session(response, user_id, tenants[0])
     return TenantChoiceOut(selection_token=create_selection_token(user_id), tenants=tenants)
@@ -122,12 +124,9 @@ def login(body: LoginIn, request: Request, response: Response) -> SessionOut | T
 @router.post("/select-tenant")
 def select_tenant(body: SelectTenantIn, response: Response) -> SessionOut:
     try:
-        user_id, issued_at = decode_selection_token(body.selection_token)
+        user_id = selection_user(body.selection_token)
     except InvalidAccessToken:
         raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="invalid or expired selection token") from None
-    changed_at = service.password_changed_at(user_id)
-    if changed_at is None or issued_at < changed_at:
-        raise HTTPException(status.HTTP_401_UNAUTHORIZED, detail="invalid or expired selection token")
 
     # Membership is checked now, not trusted from the login response.
     tenant = next((t for t in service.user_tenants(user_id) if t.id == body.tenant_id), None)
@@ -184,6 +183,31 @@ def switch_tenant(
     if refresh_token:
         service.revoke_refresh_token(refresh_token)
     return start_session(response, user.user_id, tenant)
+
+
+@router.post(
+    "/businesses",
+    status_code=status.HTTP_201_CREATED,
+    responses={
+        403: {"description": "email_not_verified"},
+        409: {"description": "business_name_taken: this user already owns a business with that name"},
+    },
+)
+def create_business(
+    body: BusinessIn,
+    response: Response,
+    user_id: uuid.UUID = Depends(business_creator),
+    refresh_token: str | None = Cookie(default=None),
+) -> SessionOut:
+    """Create another business, owned by this user, and move the session to it.
+
+    The bearer token is an access token, or the selection token login gives to
+    someone with no business. The refresh cookie sent along stops working.
+    """
+    tenant = service.create_business(user_id, body.name)
+    if refresh_token:
+        service.revoke_refresh_token(refresh_token)
+    return start_session(response, user_id, tenant)
 
 
 @router.post(

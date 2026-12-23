@@ -88,7 +88,7 @@ def decode_access_token(token: str) -> AccessClaims:
 
 
 def create_selection_token(user_id: uuid.UUID, now: datetime | None = None) -> str:
-    """Proves a correct password for a few minutes, so the user can pick a tenant.
+    """Proves a correct password for a few minutes, so the user can pick a tenant or create one.
 
     It names no tenant and cannot be used as an access token.
     """

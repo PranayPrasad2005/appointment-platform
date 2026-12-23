@@ -8,7 +8,7 @@ import redis
 from fastapi.testclient import TestClient
 
 from app import ratelimit
-from app.auth import limits, routes
+from app.auth import limits, login as login_module
 from app.auth.limits import (
     LOGIN_FAILURES_PER_EMAIL,
     LOGIN_FAILURES_PER_PAIR,
@@ -173,7 +173,7 @@ def test_locked_login_does_no_argon2_work(client, monkeypatch):
     for _ in range(LOGIN_FAILURES_PER_PAIR.max):
         login(client, email, "wrong password!!")
     calls = []
-    monkeypatch.setattr(routes, "verify_password", lambda *a: calls.append(a) or False)
+    monkeypatch.setattr(login_module, "verify_password", lambda *a: calls.append(a) or False)
     assert login(client, email).status_code == 429
     assert calls == []
 

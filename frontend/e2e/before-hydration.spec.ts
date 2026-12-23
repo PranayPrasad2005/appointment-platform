@@ -66,8 +66,10 @@ test("the other sign-in forms are safe in the server's HTML too", async ({ openB
     await expect(page.locator("form button[type=submit]")).toBeDisabled();
   }
   // The server cannot see the token in the fragment, so it sends no form at all.
-  await page.goto("/reset-password#token=anything");
-  await expect(page.locator("form")).toHaveCount(0);
+  for (const url of ["/reset-password", "/accept-invite"]) {
+    await page.goto(`${url}#token=anything`);
+    await expect(page.locator("form")).toHaveCount(0);
+  }
 });
 
 test("the booking form puts nothing in the URL", async ({ openBrowser }) => {

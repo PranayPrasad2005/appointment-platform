@@ -1,4 +1,4 @@
-# Setup on your own machine (Phases 1, 2, 3a and 3b steps 1 to 4)
+# Setup on your own machine (Phases 1, 2, 3a and 3b steps 1 to 5)
 
 Goal: run PostgreSQL and Redis in Docker, run the API and the email worker on your computer, try signup, login and password reset, set up a business and take a booking through the public booking API, run the Hourloom web app and set the business up in its dashboard, and run the tests.
 
@@ -69,7 +69,7 @@ cd backend
 alembic upgrade head
 alembic current
 ```
-`alembic upgrade head` prints one `Running upgrade` line for each migration it applies (on a Phase 2 database: `0006 -> 0007` up to `0011 -> 0012`; on a Phase 3a database just `0011 -> 0012`). `alembic current` should print `0012 (head)`. The migrations, in order:
+`alembic upgrade head` prints one `Running upgrade` line for each migration it applies (on a Phase 2 database: `0006 -> 0007` up to `0012 -> 0013`; if you followed the earlier steps, just `0012 -> 0013`). `alembic current` should print `0013 (head)`. The migrations, in order:
 
 | Migration | What it adds |
 | --- | --- |
@@ -85,6 +85,7 @@ alembic current
 | 0010 | `booking.completed` and `booking.no_show` outbox events |
 | 0011 | `public_tenant_by_slug`, owned by `public_lookup` |
 | 0012 | Lowers the maximum `cancel_cutoff_minutes` from 43200 (30 days) to 10080 (7 days) |
+| 0013 | `invitations`, `auth_find_invitation` and `auth_consume_invitation` (owned by `auth_lookup`), and the `member.*` outbox events |
 
 To look inside: `docker compose exec postgres psql -U owner -d platform -c "\dt"`.
 
@@ -201,7 +202,7 @@ The tests create their own throwaway database (`platform_test`), so they need th
 $env:TEST_OWNER_URL="postgresql+psycopg://owner:owner_password@localhost:5432/platform_test"
 pytest -q
 ```
-Expected: `559 passed` (about a minute). Lint: `ruff check .`, expected `All checks passed!`. Both tools come from `requirements-dev.txt` (step 4).
+Expected: `686 passed` (about a minute and a half). Lint: `ruff check .`, expected `All checks passed!`. Both tools come from `requirements-dev.txt` (step 4).
 
 ## 9b. Run the web app (Phase 3b)
 The Hourloom web app lives in `frontend/` (Next.js, TypeScript). It talks to the API from step 6, which must be running, and it shows the emails from step 7's worker as links you can open.
@@ -259,14 +260,13 @@ The dashboard now has an app shell and three setup screens: **Settings**, **Serv
 
 No migration is needed: this step adds no tables. If you pulled after changing the API yourself, run `npm run api:types` in `frontend` and check that `git status` shows no change.
 
-**Prepare two accounts.** The staff-role check and the business switcher need a second login, and there is no invite flow yet (it is the next planned step), so you add the membership with one SQL command.
+**Prepare two accounts.** The staff-role check and the business switcher need a second login that belongs to both businesses.
 1. On http://localhost:3000/signup, create **your** account (for example `you@example.com`, business "Asha Hair Studio") and open its verify link from the worker's terminal.
-2. Log out, then create a **second** account (`staff@example.com`, business "Bloom Skin Clinic").
-3. Make the second account a staff member of your business. Replace the two emails with yours:
-```
-docker compose exec -T postgres psql -U owner -d platform -c "INSERT INTO memberships (tenant_id, user_id, role) SELECT m.tenant_id, (SELECT id FROM users WHERE email = 'staff@example.com'), 'staff' FROM memberships m JOIN users u ON u.id = m.user_id WHERE u.email = 'you@example.com' AND m.role = 'owner'"
-```
-Expected: `INSERT 0 1`. `staff@example.com` now belongs to two businesses: their own (as owner) and yours (as staff).
+2. Log out, then create a **second** account (`staff@example.com`, business "Bloom Skin Clinic"). Stay logged in as it.
+3. In a private window, log in as `you@example.com`, open **Team** and click **Invite someone** under Members. Email `staff@example.com`, role **Staff**, Team member **Nobody yet**, then **Send invitation**.
+4. Copy the `/accept-invite#token=...` link from the worker's terminal into the first window and click **Accept invitation**. Expected: you land in "Asha Hair Studio" with a **Staff** badge.
+
+`staff@example.com` now belongs to two businesses: their own (as owner) and yours (as staff). Step 9g tests invitations in full.
 
 **Click-through test.** Use Chrome. Each step says what you should see.
 
@@ -318,7 +318,7 @@ Expected: the booking, with `"status": "confirmed"`. The parentheses around the 
 
 *Staff role (read-only)*
 24. Log out, log in as `staff@example.com`. Expected: **Choose a business**; pick yours. The badge says **Staff**.
-25. Open Services, Team, Asha's page and Settings. Expected: everything is visible, but there are no Add, Edit, Deactivate, Rename or Save buttons, the settings fields are greyed out, and each page says "View only". The server refuses writes from staff anyway (403); hiding the buttons only spares them the error.
+25. Open Services, Team, Asha's page and Settings. Expected: everything is visible, but there are no Add, Edit, Deactivate or Save buttons, the settings fields are greyed out, and each page says "View only". The server refuses writes from staff anyway (403); hiding the buttons only spares them the error.
 
 *Business switcher and phone layout*
 26. Still as `staff@example.com`, open **Account and businesses** (bottom left). Expected: "Switch business" lists their own business. Choose it. Expected: you land on Today of that business as **Owner**, and its (empty) services list shows, with nothing left over from the other business.
@@ -332,11 +332,7 @@ Today, Calendar, Bookings, New booking and Customers are now real screens. Start
 
 **Before you start** you need what 9c built: your owner account, the staff account added to your business, a service (`Haircut and blow-dry`, 45 min + 10 min buffer) and Asha with hours and that service. Add a second person, `Ben`, with the same service and hours Monday to Sunday 09:00–17:00, so the calendar has two columns.
 
-**Link the staff login to Asha** (there is no invite flow yet). Replace the email if yours differs:
-```
-docker compose exec -T postgres psql -U owner -d platform -c "UPDATE staff_members SET user_id = (SELECT id FROM users WHERE email = 'staff@example.com') WHERE name = 'Asha' AND tenant_id = (SELECT m.tenant_id FROM memberships m JOIN users u ON u.id = m.user_id WHERE u.email = 'you@example.com' AND m.role = 'owner')"
-```
-Expected: `UPDATE 1`. Asha's page on Team now shows **Has a login**.
+**Link the staff login to Asha.** As `you@example.com`, open **Team**, then Asha, and click **Edit**. Under **Login** choose `staff@example.com (Staff)` and **Save**. Expected: Asha's page shows **Has a login**.
 
 **Click-through test.** Chrome, window at least 1024px wide, logged in as `you@example.com`.
 
@@ -390,7 +386,7 @@ $b = Invoke-WebRequest -Method Post -Uri "$api/bookings" -Headers $auth -Content
 21. Device toolbar (Ctrl+Shift+M), a phone about 390px wide, as the owner. Calendar day view shows one column with a **Team member** switcher above it; switching changes the column and `staff=` in the address. The drawer rises from the bottom.
 22. Leave Today open in one tab, make a booking in another tab (or with PowerShell step 5). Expected: within 60 seconds, or as soon as you switch back to the tab, the new booking appears without reloading.
 
-**Checks** in `frontend`: `npm run lint`, `npm run typecheck`, `npm test` (expected `Tests  240 passed`), `npm run build`, and `npm run api:types` followed by `git status` (no change). In `backend`: `pytest -q` (expected `528 passed`) and `ruff check .`.
+**Checks** in `frontend`: `npm run lint`, `npm run typecheck`, `npm test` (expected `Tests  329 passed`), `npm run build`, and `npm run api:types` followed by `git status` (no change). In `backend`: `pytest -q` (expected `686 passed`) and `ruff check .`.
 
 ## 9e. Public booking pages (Phase 3b step 3)
 Customers now book at `http://localhost:3000/book/<your-slug>` and manage their booking from the link they get. Start the API (step 6) and the web app (9b); the email worker is not needed. **No migration** is needed: `GET /public/{slug}` gained two read-only fields (`country_code`, `calling_code`). After pulling, run `npm ci` in `frontend` once, and add `NEXT_PUBLIC_APP_URL=http://localhost:3000` to `frontend\.env.local` (see `.env.example`).
@@ -441,10 +437,10 @@ npm run dev -- -H 0.0.0.0
 5. Share the link to yourself on WhatsApp from the phone to see the preview. (WhatsApp's servers cannot reach your PC, so a preview with title and description only appears once the app is deployed on a public address; locally you see a plain link.)
 6. **Afterwards:** Ctrl+C in both terminals, and set `.env.local` back to `http://localhost:8000` and `http://localhost:3000`. The `$env:` values disappear when you close the terminals.
 
-**Checks** in `frontend`: `npm run lint`, `npm run typecheck`, `npm test` (expected `Tests  303 passed`), `npm run build` (lists `/book/[slug]` and `/book/[slug]/manage`), and `npm run api:types` followed by `git status` (no change). In `backend`: `pytest -q` (expected `529 passed`) and `ruff check .`.
+**Checks** in `frontend`: `npm run lint`, `npm run typecheck`, `npm test` (expected `Tests  329 passed`), `npm run build` (lists `/book/[slug]` and `/book/[slug]/manage`), and `npm run api:types` followed by `git status` (no change). In `backend`: `pytest -q` (expected `686 passed`) and `ruff check .`.
 
 ## 9f. End-to-end tests (Phase 3b step 4)
-Six journeys, and tests of forms before JavaScript has loaded, in a real browser (Chromium) against the real stack: a migrated database, the API, the email worker and the production build of the web app. One command prepares and starts all of it, and stops it at the end.
+Seven journeys, and tests of forms before JavaScript has loaded, in a real browser (Chromium) against the real stack: a migrated database, the API, the email worker and the production build of the web app. One command prepares and starts all of it, and stops it at the end.
 
 You need Docker Desktop running and the venv from step 4. The tests use their own ports (3100 and 8100), database (`platform_e2e`) and Redis database (14), so your development data is safe and `npm run dev` can stay open.
 
@@ -468,8 +464,8 @@ database platform_e2e recreated and migrated, Redis database emptied
 > Build the web app
 ...
 > End-to-end tests
-Running 12 tests using 1 worker
-  12 passed
+Running 13 tests using 1 worker
+  13 passed
 ```
 Lines starting with `[api]`, `[worker]` or `[web]` are the servers' own output.
 
@@ -489,6 +485,45 @@ npx playwright show-report
 opens the report with screenshots and a **trace**: every click, request and console line, with the page as it was at that moment. The videos are in `frontend\test-results\<test>\videos`. In CI, open the failed run on GitHub, download the `e2e-failure` artifact at the bottom of the page, unzip it, and run `npx playwright show-report <folder>\playwright-report`.
 
 **Afterwards:** the build in `frontend\.next` now points at the test API on port 8100. `npm run dev` is not affected, but run `npm run build` again before using `npm start`.
+
+## 9g. Invitations and members (Phase 3b step 5)
+Owners and managers invite people from **Team**, and see everyone who can log in. Start the four terminals as in 9c. After pulling, this step needs a **migration**. With the venv active, in `backend`:
+```
+alembic upgrade head
+```
+Expected: `Running upgrade 0012 -> 0013`. Then restart the API and the worker, and run `npm ci` in `frontend`.
+
+You need `you@example.com` from 9c, with Asha and Ben on the team. Use a normal window for the owner and a private window for the invited person. The links are in the worker's terminal (`EMAIL_PROVIDER=console`).
+
+*A new person*
+1. As `you@example.com`, open **Team**, and under Members click **Invite someone**. Email `ben@example.com`, role **Staff**, Team member **Ben**, **Send invitation**. Expected: "Invitation sent", and a row under Invitations marked **Pending** with "For Ben" and the date it works until.
+2. Invite `ben@example.com` again. Expected: a red message at the email field: there is already an open invitation. Invite `staff@example.com`: they already belong to the business.
+3. Copy the `/accept-invite#token=...` link from the worker's terminal into the private window. Expected: "Join Asha Hair Studio", the email filled in and not editable, and an address bar **without** the token.
+4. Choose a password (10 characters or more), type it twice, **Create account and join**. Expected: "You have joined the team". Click **Log in** and log in. Expected: the **Staff** badge, and only Ben's bookings on Today, Calendar and Bookings.
+5. Open **Team** as Ben. Expected: no member list and no Add or Invite buttons, only "Your access" with **Leave this business**.
+6. Paste the same link again. Expected: "This invitation does not work". Each link works once.
+
+*Resend, revoke, wrong account*
+7. As the owner, invite `new@example.com`, then click **Resend** in its row. Expected: "Invitation sent again". The first link in the worker's terminal no longer works, the second one does.
+8. Open the working link in the private window, still logged in as Ben. Expected: "This invitation is for someone else", with both addresses and **Log out and continue**. Click it. Expected: the form to choose a password for `new@example.com`. Do not send it.
+9. As the owner, **Revoke** that invitation and confirm. Expected: the row disappears, and the link says it does not work.
+
+*Roles*
+10. As the owner, click **Change role** on `ben@example.com`, choose **Manager** and confirm. In the private window, log in as Ben. Expected: a **Manager** badge and the Members list, with no Change role buttons, and **Remove** only for staff.
+11. As the owner, open Ben's **Change role** and choose **Owner**. Expected: a warning that owners can remove you, and a **Your password** field. A wrong password is refused at the field. Cancel. (Ten wrong passwords in a row lock this and your login for a while, together.)
+12. Look at the end of the Members section. Expected: "You are the only owner. To leave, make someone else an owner first."
+
+*Removing, and coming back*
+13. Leave Ben's window open on **Bookings**. As the owner, **Remove** `ben@example.com` and confirm. Expected: Ben stays on the team list, now with **No login**.
+14. In Ben's window, change the **Status** filter. Expected: the login page, at once. Log in again. Expected: "You do not belong to a business at the moment."
+15. Invite `ben@example.com` once more and open the new link. Expected: it asks for their **existing** password, with "Forgot your password?" and a note to open the invitation email again after a reset. **Log in and accept**. Expected: Today, in your business.
+
+*Business names*
+16. Log out, open **Create an account**, and use the business name `Visit evil.com`. Expected: a red message at the business name, and no account. "Dr. Mehta" is fine; "Dr.Mehta" asks for a space, because it looks exactly like a web address.
+
+**Limits:** 20 invitation emails a day per business (resends count), 3 resends a day per invitation, 5 a day to one address across all businesses.
+
+**Checks** in `frontend`: `npm run lint`, `npm run typecheck`, `npm test` (expected `Tests  329 passed`), `npm run build`, `npm run e2e` (expected `13 passed`), and `npm run api:types` followed by `git status` (no change). In `backend`: `pytest -q` (expected `686 passed`) and `ruff check .`.
 
 ## 10. Run everything in Docker instead
 ```
@@ -565,7 +600,6 @@ git push
 | Dashboard: "Choose your country first" when adding a service | New services take the currency of the business's country; set Country in Settings first |
 | Dashboard: Save stays disabled in Weekly hours | A day has an overlap, an end before its start, or an empty time; the red messages show where. Save also waits until something changed |
 | Dashboard: "Could not switch business" | The membership was removed, or the switch limit (30 an hour) was reached; log out and in again |
-| Step 9d: `UPDATE 0` when linking the staff login | The staff member is not called exactly `Asha`, or an email is wrong; check the Team screen and the emails, then run it again |
 | Booking page: "This booking page isn't available" for your own business | Public booking is off (Settings), or the slug is mistyped. After switching it on, the page can take up to 60 seconds to appear (it is cached) |
 | Booking page: "We couldn't open this page just now" | The web app could not reach the API (is step 6 running?), or the API rate-limited it; wait a moment and reload |
 | Booking page: no days to choose, "No open times in these two weeks" | No working hours in that window, everything is booked, or the lead time hides today; try **Later dates**, check Team > hours and Settings |
@@ -574,9 +608,14 @@ git push
 | Phone: the page looks unstyled or nothing responds to taps | The dev server refused its own assets for that address: set `DEV_ALLOWED_ORIGINS` to the IP and restart `npm run dev` |
 | The manage link points at `localhost` on the phone | Set `APP_BASE_URL=http://192.168.x.x:3000` for the API and restart it, then book again |
 | Dashboard: New booking shows "No open times on this day" | The person has no hours that day, it is time off or a holiday, everything is booked, or (today) the times have passed. Try another day or "Anyone available" |
-| Dashboard: "Your login is not linked to a team member yet" | A staff login sees only its own staff member's bookings; link it (step 9d) until the invite flow exists |
+| Dashboard: "Your login is not linked to a team member yet" | A staff login sees only its own team member's bookings. An owner or manager opens that person on Team, clicks **Edit** and chooses the login |
+| `500` from `/invitations`, and the API log says `relation "invitations" does not exist` | Migration 0013 is missing: `alembic upgrade head` in `backend` |
+| Team: "Confirm your own email address before inviting others" | Open the verify link from your signup email, then reload |
+| Team: "Too many invitations were sent today" | A daily limit from step 9g. While testing, clear only the counters: see `429 too many attempts` below |
+| "This invitation does not work" | It was used, revoked, older than 7 days, or replaced by a resend: use the newest email |
+| Login: "You do not belong to a business at the moment" | The person was removed from, or left, their only business. Someone has to invite them; creating a new business from an existing account is the next planned step |
+| `alembic downgrade` past 0013 fails on `outbox_events_event_type` | `member.*` events exist, and the older schema does not allow them. In a development database, delete those rows first |
 | Dashboard: calendar columns look shifted by hours | The business timezone is wrong (Settings); every time is shown in the business's zone, never the computer's |
-| Step 9c: `INSERT 0 0` from the membership command | One of the two emails is wrong, or `you@example.com` is not an owner; check the spelling and run it again |
 | E2E: `http://localhost:8100/health/ready is already used` (or 3100) | An earlier run was killed and left its server behind. Find it with `Get-NetTCPConnection -LocalPort 8100 -State Listen \| Select-Object OwningProcess`, check it with `Get-Process -Id <number>`, then `Stop-Process -Id <number>` |
 | E2E: `connection refused` while recreating the database | Docker Desktop or the containers are not running: `docker compose up -d postgres redis` |
 | E2E: `Executable doesn't exist at ...ms-playwright...` | Playwright was installed or updated without its browser: `npx playwright install chromium` |

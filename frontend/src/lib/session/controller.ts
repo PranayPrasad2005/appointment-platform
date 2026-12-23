@@ -14,24 +14,31 @@
  * - Switching business while signed in (switchTenant) is a new session too:
  *   the server revokes the old refresh token and issues one for the chosen
  *   business, and the cache is cleared exactly as after a login.
- * - The selection token for "choose business" stays in memory only; a reload
- *   loses it and the user logs in again.
+ * - Creating a business (createBusiness) is a new session in that business,
+ *   with the same steps.
+ * - The selection token for "choose business", and for creating one when the
+ *   user has none, stays in memory only; a reload loses it and the user logs
+ *   in again.
  */
 import type { QueryClient } from "@tanstack/react-query";
 
 import type { AuthChannel, AuthMessage } from "../api/broadcast";
 import { unwrap, type Api } from "../api/client";
+import { ApiError } from "../api/errors";
 import type { Refresh } from "../api/refresh";
 import type { TokenState, TokenStore } from "../api/token-store";
 import type { Me, Session, TenantChoice } from "../api/types";
 
 export type SessionState =
   | { status: "loading" }
-  | { status: "signed-out" }
+  /** `expired`: the time to create a first business ran out; /login says so. */
+  | { status: "signed-out"; expired?: true }
   | { status: "choosing"; selectionToken: string; tenants: TenantChoice[] }
+  /** The password was right, but the user belongs to no business. Not a session. */
+  | { status: "no-business"; selectionToken: string }
   | { status: "signed-in"; me: Me };
 
-export type LoginResult = "signed-in" | "choose-business";
+export type LoginResult = "signed-in" | "choose-business" | "no-business";
 
 export interface SessionControllerDeps {
   api: Api;
@@ -50,6 +57,8 @@ export interface SessionController {
   selectTenant(tenantId: string): Promise<void>;
   /** While signed in: move this session to another of the user's businesses. */
   switchTenant(tenantId: string): Promise<void>;
+  /** Create a business and move to it: while signed in, or after a login that found no business. */
+  createBusiness(name: string): Promise<void>;
   logout(): Promise<void>;
   /**
    * From an invitation: log in as the invited address and join, in one request.
@@ -174,6 +183,11 @@ export function createSessionController(deps: SessionControllerDeps): SessionCon
         setState({ status: "choosing", selectionToken: result.selection_token, tenants: result.tenants });
         return "choose-business";
       }
+      if (result.status === "no_business") {
+        queryClient.clear();
+        setState({ status: "no-business", selectionToken: result.selection_token });
+        return "no-business";
+      }
       await adopt(result);
       return "signed-in";
     },
@@ -188,6 +202,25 @@ export function createSessionController(deps: SessionControllerDeps): SessionCon
       if (state.status !== "signed-in") throw new Error("not signed in");
       const session = await unwrap(api.POST("/auth/switch-tenant", { body: { tenant_id: tenantId } }));
       await adopt(session); // new token, empty cache, broadcast to the other tabs, fresh /auth/me
+    },
+    async createBusiness(name) {
+      if (state.status !== "signed-in" && state.status !== "no-business") throw new Error("log in first");
+      const selectionToken = state.status === "no-business" ? state.selectionToken : undefined;
+      let session: Session;
+      try {
+        session = await unwrap(
+          api.POST("/auth/businesses", {
+            body: { name },
+            ...(selectionToken ? { headers: { Authorization: `Bearer ${selectionToken}` } } : {}),
+          }),
+        );
+      } catch (error) {
+        // Only if nothing changed meanwhile: another tab may have signed this one in.
+        const waiting = state.status === "no-business" && state.selectionToken === selectionToken;
+        if (waiting && error instanceof ApiError && error.status === 401) setState({ status: "signed-out", expired: true });
+        throw error;
+      }
+      await adopt(session);
     },
     logout,
     async acceptInvitationWithPassword(token, password, onAccepted) {

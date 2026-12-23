@@ -13,17 +13,19 @@ const newPassword = z
   .min(10, { error: "Use at least 10 characters." })
   .max(128, { error: "Use at most 128 characters." });
 
-export const signupSchema = z.object({
-  email,
-  password: newPassword,
-  // Links and line breaks are refused by the server only (backend/app/names.py): one rule, in one place.
-  business_name: z
-    .string()
-    .trim()
-    .min(1, { error: "Enter your business name." })
-    .max(80, { error: "Use at most 80 characters." }),
-});
+// Links and line breaks are refused by the server only (backend/app/names.py): one rule, in one place.
+const businessName = z
+  .string()
+  .trim()
+  .min(1, { error: "Enter your business name." })
+  .max(80, { error: "Use at most 80 characters." });
+
+export const signupSchema = z.object({ email, password: newPassword, business_name: businessName });
 export type SignupValues = z.infer<typeof signupSchema>;
+
+/** Another business for an existing account (BusinessIn). */
+export const businessSchema = z.object({ name: businessName });
+export type BusinessValues = z.infer<typeof businessSchema>;
 
 // No minimum length at login: a short wrong password must get the same answer as any other.
 export const loginSchema = z.object({

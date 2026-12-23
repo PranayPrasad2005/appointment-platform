@@ -66,6 +66,17 @@ describe("authFetch", () => {
     expect(send).toHaveBeenCalledTimes(10);
   });
 
+  it("sends a request with its own Authorization header as it is, and never refreshes for it", async () => {
+    const { authFetch, send, refresh, store } = setup();
+    const response = await authFetch(request("/auth/businesses", { method: "POST", headers: { Authorization: "Bearer selection" } }));
+    expect(response.status).toBe(401);
+    expect(send).toHaveBeenCalledTimes(1);
+    expect(send.mock.calls[0]![0].headers.get("Authorization")).toBe("Bearer selection");
+    expect(send.mock.calls[0]![0].credentials).toBe("include"); // the server revokes the cookie sent along
+    expect(refresh).not.toHaveBeenCalled();
+    expect(store.get()?.token).toBe("stale");
+  });
+
   it("does not refresh again when another request already got a new token", async () => {
     const { authFetch, refresh, store, send } = setup();
     send.mockImplementationOnce(async () => {

@@ -71,6 +71,31 @@ describe("Today", () => {
     await waitFor(() => expect(calls.find((call) => call.route === `POST /bookings/${yesterday.id}/status`)?.body).toEqual({ status: "no_show" }));
   });
 
+  it("starts a new business's setup with its timezone and country, and keeps that step until both are set", async () => {
+    const setup = async (settings: object) => {
+      const view = renderDashboard(<Today />, {
+        routes: routes([], [], {
+          "GET /booking-settings": () => json(200, { ...SETTINGS, ...settings }),
+          "GET /services": () => json(200, []),
+          "GET /staff": () => json(200, []),
+        }),
+      });
+      const steps = within(await screen.findByRole("region", { name: "Get ready for bookings" })).getAllByRole("listitem");
+      const first = steps[0]!;
+      expect(within(first).getByRole("link", { name: "Check your timezone and country" })).toHaveAttribute("href", "/dashboard/settings");
+      const text = first.textContent;
+      view.unmount();
+      return text;
+    };
+    // What every new business has, from signup or from "Create a business".
+    const fresh = await setup({ timezone: "UTC", country_code: null });
+    expect(fresh).toContain("Now UTC, no country.");
+    expect(fresh).toContain("Not done yet");
+    expect(await setup({ timezone: "UTC", country_code: "IN" })).toContain("Not done yet");
+    expect(await setup({ timezone: "Asia/Kolkata", country_code: null })).toContain("Not done yet");
+    expect(await setup({})).not.toContain("Not done yet");
+  });
+
   it("tells an unlinked staff login what to do", async () => {
     renderDashboard(<Today />, {
       role: "staff",

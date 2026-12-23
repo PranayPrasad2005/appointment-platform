@@ -20,6 +20,7 @@ function fakeController(): SessionController {
     login: vi.fn(),
     selectTenant: vi.fn(),
     switchTenant: vi.fn().mockResolvedValue(undefined),
+    createBusiness: vi.fn(),
     logout: vi.fn().mockResolvedValue(undefined),
     acceptInvitationWithPassword: vi.fn(),
     leaveBusiness: vi.fn(),
@@ -81,7 +82,7 @@ describe("AppShell", () => {
     expect(screen.queryByRole("menuitem", { name: /Asha Salon/ })).not.toBeInTheDocument();
   });
 
-  it("offers no switcher with a single business", async () => {
+  it("offers no switcher with a single business, but still creating one", async () => {
     const { calls } = renderDashboard(
       <SessionControllerProvider controller={fakeController()}>
         <AppShell>
@@ -94,5 +95,22 @@ describe("AppShell", () => {
     await userEvent.click(screen.getByRole("button", { name: /Account and businesses/ }));
     expect(await screen.findByRole("menuitem", { name: /Log out/ })).toBeInTheDocument();
     expect(screen.queryByText("Switch business")).not.toBeInTheDocument();
+    await userEvent.click(screen.getByRole("menuitem", { name: "Create a business" }));
+    expect(push).toHaveBeenCalledWith("/create-business");
+  });
+
+  it("offers staff to create a business too, also in the phone's More sheet", async () => {
+    push.mockClear();
+    renderDashboard(
+      <SessionControllerProvider controller={fakeController()}>
+        <AppShell>
+          <p>page</p>
+        </AppShell>
+      </SessionControllerProvider>,
+      { role: "staff", routes: { "GET /auth/tenants": () => json(200, tenants.slice(0, 1)) } },
+    );
+    await userEvent.click(screen.getByRole("button", { name: "More" }));
+    await userEvent.click(await screen.findByRole("button", { name: "Create a business" }));
+    expect(push).toHaveBeenCalledWith("/create-business");
   });
 });

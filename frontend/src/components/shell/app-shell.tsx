@@ -157,6 +157,9 @@ function UserMenu({ account }: { account: Account }) {
           </>
         )}
         <DropdownMenuSeparator />
+        <DropdownMenuItem onSelect={account.createBusiness} disabled={account.busy !== null}>
+          Create a business
+        </DropdownMenuItem>
         <DropdownMenuItem onSelect={() => void account.logout()} disabled={account.busy !== null}>
           Log out
           {account.busy === "logout" && <Spinner />}
@@ -244,7 +247,10 @@ function PhoneTabBar({ pathname, account }: { pathname: string; account: Account
               ))}
             </div>
           )}
-          <div className="border-t border-rule pt-2">
+          <div className="flex flex-wrap gap-1 border-t border-rule pt-2">
+            <Button variant="ghost" onClick={account.createBusiness} disabled={account.busy !== null}>
+              Create a business
+            </Button>
             <Button variant="ghost" onClick={() => void account.logout()} loading={account.busy === "logout"}>
               Log out
             </Button>

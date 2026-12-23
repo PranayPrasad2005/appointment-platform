@@ -11,10 +11,16 @@ import { RootError } from "@/components/auth/root-error";
 import { Button } from "@/components/ui/button";
 import { FormField } from "@/components/ui/form-field";
 import { Input } from "@/components/ui/input";
-import { ApiError } from "@/lib/api/errors";
+import { Notice } from "@/components/ui/notice";
 import { loginSchema, type LoginValues } from "@/lib/forms/auth-schemas";
 import { applyServerErrors } from "@/lib/forms/server-errors";
 import { useSession, useSessionController } from "@/lib/session/provider";
+
+const NEXT_PAGE = {
+  "signed-in": "/dashboard",
+  "choose-business": "/choose-business",
+  "no-business": "/create-business", // right password, but they were removed from their business, or left it
+} as const;
 
 export function LoginForm() {
   const router = useRouter();
@@ -29,19 +35,20 @@ export function LoginForm() {
 
   async function onSubmit(values: LoginValues) {
     try {
-      const result = await controller.login(values.email, values.password);
-      router.replace(result === "signed-in" ? "/dashboard" : "/choose-business");
+      router.replace(NEXT_PAGE[await controller.login(values.email, values.password)]);
     } catch (error) {
-      // Right password, but no business: they were removed from it, or left it.
-      if (error instanceof ApiError && error.status === 403)
-        form.setError("root.server", { message: "You do not belong to a business at the moment. Ask its owner to invite you again." });
-      else applyServerErrors(form, error);
+      applyServerErrors(form, error);
     }
   }
 
   return (
     <>
       <AuthHeading title="Welcome back">Log in to see today&rsquo;s bookings.</AuthHeading>
+      {session.status === "signed-out" && session.expired && (
+        <Notice tone="warning" title="Your login timed out" className="mb-3">
+          Log in again to continue creating your business.
+        </Notice>
+      )}
       <form method="post" onSubmit={form.handleSubmit(onSubmit)} noValidate className="flex flex-col gap-3">
         <FormField label="Email" error={errors.email?.message}>
           {(control) => <Input type="email" autoComplete="email" inputMode="email" {...control} {...form.register("email")} />}

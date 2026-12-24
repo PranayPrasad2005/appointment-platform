@@ -32,6 +32,16 @@ services:
       postgres: {condition: service_healthy}
       redis: {condition: service_started}
     restart: unless-stopped
+  # Hands booking events to the email worker, and cleans up once a day. Two or more
+  # may run at once: docker compose up -d --scale outbox-publisher=2
+  outbox-publisher:
+    build: ./backend
+    command: ["python", "-m", "app.publisher"]
+    env_file: .env
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_started}
+    restart: unless-stopped
 volumes:
   pgdata:
   redisdata:

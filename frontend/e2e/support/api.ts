@@ -52,12 +52,12 @@ export async function waitForEmail(address: string, subject: string): Promise<Em
 export const INVITATION_SUBJECT = "You are invited to join a team on Hourloom";
 
 /** The link in an email, checked to carry its token in the fragment, not the query string. */
-export function linkIn(email: Email, path: string): string {
+export function linkIn(email: Email, path: string, key = "token"): string {
   const link = /https?:\/\/\S+/.exec(email.text)?.[0] ?? "";
   const url = new URL(link);
   expect(url.pathname).toBe(path);
   expect(url.search).toBe("");
-  expect(url.hash).toMatch(/^#token=.{20,}$/);
+  expect(url.hash).toMatch(new RegExp(`^#${key}=.{20,}$`));
   return link;
 }
 

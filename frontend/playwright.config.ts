@@ -52,6 +52,13 @@ export default defineConfig({
       ...output,
     },
     {
+      name: "publisher",
+      command: `${python} -m app.publisher`,
+      wait: { stderr: /outbox publisher started/ },
+      ...backend,
+      ...output,
+    },
+    {
       name: "web",
       command: `npx next start --hostname localhost --port ${new URL(WEB_URL).port}`,
       url: `${WEB_URL}/login`,

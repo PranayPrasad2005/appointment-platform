@@ -1,0 +1,11 @@
+Subject: Your booking is cancelled
+
+Hello,
+
+$what_happened
+
+Service: $service_name
+With: $staff_name
+When: $when
+
+If this is unexpected, please contact $business_name directly.

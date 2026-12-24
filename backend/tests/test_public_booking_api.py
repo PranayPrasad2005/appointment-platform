@@ -107,6 +107,7 @@ def test_info_shows_the_business_and_its_rules(api, salon):
     assert r.json() == {
         "name": "Test business", "timezone": "Asia/Kolkata", "country_code": "IN", "calling_code": 91,
         "min_lead_minutes": 60, "booking_horizon_days": 60, "cancel_cutoff_minutes": 1440,
+        "emails_customers": False,
     }
 
 

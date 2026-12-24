@@ -107,6 +107,10 @@ def queue_password_changed_email(user_id: uuid.UUID, to: str) -> str:
 # its timing reveals whether an account exists.
 PASSWORD_RESET_REQUESTED = "password_reset_requested"
 
+# Queued by the outbox publisher (app/publisher), with ids only: who gets it and
+# what it says are decided by booking/emails.py just before sending.
+BOOKING_EMAIL = "booking_email"
+
 
 def queue_reset_request(email: str) -> str:
     return enqueue(EMAIL_QUEUE, PASSWORD_RESET_REQUESTED, {"email": email})

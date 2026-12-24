@@ -27,6 +27,17 @@ def tenant_region(s: Session) -> str | None:
     return s.execute(text("SELECT country_code FROM tenants")).scalar_one()
 
 
+def can_email_customers(s: Session) -> bool:
+    """May this business email its customers? Only once an owner has confirmed their own address, so
+    that nobody can sign up anonymously and send mail through us."""
+    return s.execute(
+        text(
+            "SELECT EXISTS (SELECT 1 FROM memberships m JOIN users u ON u.id = m.user_id "
+            "WHERE m.tenant_id = app_current_tenant() AND m.role = 'owner' AND u.email_verified_at IS NOT NULL)"
+        )
+    ).scalar_one()
+
+
 def find_or_create(s: Session, tenant_id: uuid.UUID, customer: CustomerInput) -> uuid.UUID:
     """The customer with this phone, created if new. An existing customer is never modified.
 

@@ -10,6 +10,7 @@ every caller shares.
 """
 import base64
 import hashlib
+import hmac
 import json
 import logging
 import random
@@ -20,6 +21,7 @@ from collections.abc import Callable
 from contextlib import AbstractContextManager
 from dataclasses import dataclass
 from datetime import UTC, datetime, time, timedelta
+from urllib.parse import quote
 
 from psycopg import errors as pg_errors
 from sqlalchemy import text
@@ -27,6 +29,7 @@ from sqlalchemy.exc import DBAPIError, IntegrityError
 from sqlalchemy.orm import Session
 
 from ..auth.tokens import hash_token, new_opaque_token
+from ..config import settings
 from . import outbox
 from .availability import candidate_staff, find_slots, load_rules, load_service
 from .customers import CustomerInput, find_or_create
@@ -71,6 +74,10 @@ class NewBooking:
     customer_id: uuid.UUID | None = None  # an existing customer (dashboard), or ...
     customer: CustomerInput | None = None  # ... contact details, matched by phone
     note: str | None = None
+    # For this booking's emails only; the customer's record is not changed. Without it,
+    # the address in the contact details is used.
+    contact_email: str | None = None
+    email_customer: bool = True
 
     def fingerprint(self) -> str:
         """SHA-256 of the request, to tell a retry from a different request under the same key."""
@@ -83,6 +90,11 @@ class NewBooking:
             "customer": [self.customer.name, self.customer.phone, self.customer.email] if self.customer else None,
             "note": self.note,
         }
+        # Only when used, so a key claimed before these fields existed still matches its retry.
+        if self.contact_email:
+            body["contact_email"] = self.contact_email
+        if not self.email_customer:
+            body["email_customer"] = False
         return hashlib.sha256(json.dumps(body, sort_keys=True).encode()).hexdigest()
 
 
@@ -98,6 +110,8 @@ class BookingView:
     customer_phone: str
     customer_email: str | None
     contact_name: str | None
+    contact_email: str | None
+    email_customer: bool
     customer_note: str | None
     start_at: datetime
     end_at: datetime
@@ -124,7 +138,7 @@ class Created:
 BOOKING_SELECT = """
     SELECT b.id, b.service_id, sv.name AS service_name, b.staff_id, st.name AS staff_name,
            b.customer_id, c.name AS customer_name, c.phone AS customer_phone, c.email AS customer_email,
-           b.contact_name, b.customer_note, b.start_at, b.end_at, b.blocks_until, b.status, b.source,
+           b.contact_name, b.contact_email, b.email_customer, b.customer_note, b.start_at, b.end_at, b.blocks_until, b.status, b.source,
            b.price_minor, b.currency, b.created_by_user_id, b.created_at,
            b.cancelled_at, b.cancelled_by, b.cancelled_by_user_id, b.cancel_reason
     FROM bookings b
@@ -203,12 +217,31 @@ def _staff_in_order(s: Session, free: list[uuid.UUID], day_start: datetime, day_
     return list(rows)
 
 
-def issue_manage_link(s: Session, tenant_id, booking: BookingView) -> str:
-    """A new single-use manage link; only its hash is stored. It expires when the booking starts."""
-    token = new_opaque_token()
+def manage_url(slug: str, token: str) -> str:
+    """In the fragment: browsers never send it to a server, so it stays out of logs and Referer headers."""
+    return f"{settings.app_base_url}/book/{quote(slug, safe='')}/manage#t={token}"
+
+
+def email_link_token(delivery_id: uuid.UUID) -> str:
+    """The manage token for one email: the same on every attempt to send it, and not guessable.
+
+    A retry must send exactly the same body, or the provider refuses its
+    idempotency key; a random token would change it. JWT_SECRET is the key and
+    the label keeps this use apart from signing sessions.
+    """
+    mac = hmac.new(settings.jwt_secret.encode(), b"booking-link:v1:" + delivery_id.bytes, hashlib.sha256)
+    return base64.urlsafe_b64encode(mac.digest()).decode().rstrip("=")
+
+
+def issue_manage_link(s: Session, tenant_id, booking: BookingView, token: str | None = None) -> str:
+    """A single-use manage link; only its hash is stored. It expires when the booking starts.
+
+    With a token (email_link_token), issuing it again changes nothing."""
+    token = token or new_opaque_token()
     s.execute(
         text(
-            "INSERT INTO booking_links (tenant_id, booking_id, token_hash, expires_at) VALUES (:t, :b, :h, :exp)"
+            "INSERT INTO booking_links (tenant_id, booking_id, token_hash, expires_at) VALUES (:t, :b, :h, :exp) "
+            "ON CONFLICT (token_hash) DO NOTHING"
         ),
         {"t": tenant_id, "b": booking.id, "h": hash_token(token), "exp": booking.start_at},
     )
@@ -296,6 +329,8 @@ def create_booking(
         "price": service.price_minor,
         "cur": service.currency,
         "contact": contact_name,
+        "email": req.contact_email or (req.customer.email if req.customer else None),
+        "email_on": req.email_customer,
         "note": req.note,
         "by": created_by_user_id,
     }
@@ -306,8 +341,10 @@ def create_booking(
                 booking_id = s.execute(
                     text(
                         "INSERT INTO bookings (tenant_id, service_id, staff_id, customer_id, start_at, end_at, "
-                        "blocks_until, source, price_minor, currency, contact_name, customer_note, created_by_user_id) "
-                        "VALUES (:t, :sv, :st, :c, :start, :end, :blocks, :source, :price, :cur, :contact, :note, :by) "
+                        "blocks_until, source, price_minor, currency, contact_name, contact_email, "
+                        "email_customer, customer_note, created_by_user_id) "
+                        "VALUES (:t, :sv, :st, :c, :start, :end, :blocks, :source, :price, :cur, :contact, :email, "
+                        ":email_on, :note, :by) "
                         "RETURNING id"
                     ),
                     {**params, "st": staff_id},

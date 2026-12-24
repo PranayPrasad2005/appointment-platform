@@ -19,7 +19,6 @@ from collections.abc import Iterator
 from contextlib import contextmanager
 from dataclasses import asdict
 from datetime import date
-from urllib.parse import quote
 
 import phonenumbers
 from fastapi import APIRouter, Header, Query, Request, Response, status
@@ -27,12 +26,11 @@ from sqlalchemy import text
 from sqlalchemy.orm import Session
 
 from .. import ratelimit
-from ..config import settings
 from ..db import scoped_session, set_tenant
 from ..net import client_ip
 from . import limits, service
 from .availability import TenantRules, find_slots, load_rules
-from .customers import CustomerInput, tenant_region
+from .customers import CustomerInput, can_email_customers, tenant_region
 from .deps import day_range, utc_now
 from .errors import IdempotencyKeyRequired, NotFound
 from .phones import normalize_phone
@@ -89,10 +87,6 @@ def _out(view: service.BookingView, rules: TenantRules) -> dict:
     }
 
 
-def manage_url(slug: str, token: str) -> str:
-    return f"{settings.app_base_url}/book/{quote(slug, safe='')}/manage#t={token}"
-
-
 # --- reading ---------------------------------------------------------------------------------
 
 @router.get("")
@@ -105,10 +99,11 @@ def info(slug: str, request: Request) -> PublicInfoOut:
                 "cancel_cutoff_minutes FROM tenants"
             )
         ).one()
+        emails = can_email_customers(s)
     # The booking form shows the business's calling code next to the phone field; the API
     # reads a number typed without "+" in that same region (normalize_phone).
     calling = phonenumbers.country_code_for_region(row.country_code) if row.country_code else 0
-    return PublicInfoOut(**row._mapping, calling_code=calling or None)
+    return PublicInfoOut(**row._mapping, calling_code=calling or None, emails_customers=emails)
 
 
 @router.get("/services")
@@ -221,7 +216,7 @@ def create_booking(
     return PublicCreatedOut(
         **_out(created.booking, rules),
         manage_token=created.manage_token,
-        manage_url=manage_url(slug, created.manage_token),
+        manage_url=service.manage_url(slug, created.manage_token),
     )
 
 

@@ -187,6 +187,77 @@ def test_public_tenant_by_slug_returns_only_enabled_tenants_and_minimal_columns(
     assert lookup("%") == []  # compared with =, not LIKE
 
 
+# --- outbox_relay and maintenance (migration 0014) --------------------------------
+
+NARROW_ROLES = {
+    "outbox_relay": ("outbox", {"outbox_claim", "outbox_mark_delivered", "outbox_mark_failed"}),
+    "maintenance": (
+        "cleanup",
+        {
+            "cleanup_idempotency_keys",
+            "cleanup_booking_links",
+            "cleanup_invitations",
+            "cleanup_notification_log",
+            "cleanup_outbox_events",
+        },
+    ),
+}
+
+
+@pytest.mark.parametrize("role", NARROW_ROLES)
+def test_publisher_and_cleanup_roles_cannot_log_in_or_bypass_rls_or_be_assumed(owner_engine, app_engine, role):
+    with owner_engine.connect() as c:
+        row = c.execute(
+            text("SELECT rolcanlogin, rolbypassrls, rolsuper, pg_has_role('app_user', oid, 'MEMBER') "
+                 "FROM pg_roles WHERE rolname = :r"), {"r": role},
+        ).one()
+    assert row == (False, False, False, False)
+    with pytest.raises(DBAPIError), app_engine.connect() as c:
+        c.execute(text(f"SET ROLE {role}"))
+
+
+@pytest.mark.parametrize("role", NARROW_ROLES)
+def test_publisher_and_cleanup_functions_follow_the_definer_rules(owner_engine, role):
+    prefix, expected = NARROW_ROLES[role]
+    with owner_engine.connect() as c:
+        rows = c.execute(
+            text(
+                """
+                SELECT p.proname, pg_get_userbyid(p.proowner), p.prosecdef, p.proconfig,
+                       array(SELECT CASE WHEN a.grantee = 0 THEN 'PUBLIC' ELSE pg_get_userbyid(a.grantee) END
+                             FROM aclexplode(p.proacl) a
+                             WHERE a.privilege_type = 'EXECUTE' AND a.grantee <> p.proowner)
+                FROM pg_proc p WHERE p.proname LIKE :prefix
+                """
+            ),
+            {"prefix": prefix + "\\_%"},
+        ).all()
+    assert {r[0] for r in rows} == expected
+    for name, owner, definer, config, callers in rows:
+        assert (owner, definer, config, callers) == (role, True, ["search_path=public, pg_temp"], ["app_user"]), name
+
+
+@pytest.mark.parametrize(
+    "role,sql",
+    [
+        ("outbox_relay", "SELECT payload FROM outbox_events"),
+        ("outbox_relay", "DELETE FROM outbox_events"),
+        ("outbox_relay", "SELECT id FROM bookings"),
+        ("outbox_relay", "SELECT id FROM users"),
+        ("maintenance", "SELECT recipient FROM notification_log"),
+        ("maintenance", "SELECT email FROM invitations"),
+        ("maintenance", "SELECT token_hash FROM booking_links"),
+        ("maintenance", "DELETE FROM bookings"),
+        ("maintenance", "DELETE FROM customers"),
+        ("maintenance", "UPDATE outbox_deliveries SET status = 'pending'"),
+    ],
+)
+def test_publisher_and_cleanup_roles_reach_nothing_else(owner_engine, role, sql):
+    with pytest.raises(DBAPIError, match="permission denied"), owner_engine.connect() as c:
+        c.execute(text(f"SET ROLE {role}"))
+        c.execute(text(sql))
+
+
 # --- users and memberships --------------------------------------------------
 
 def test_email_is_unique_across_all_tenants_ignoring_case(make_user):

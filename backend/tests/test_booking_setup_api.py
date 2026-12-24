@@ -44,6 +44,8 @@ def test_settings_defaults_and_update(api, owner):
         "cancel_cutoff_minutes": 1440,
         "slot_interval_minutes": 15,
         "public_booking_enabled": True,
+        "owner_booking_emails": True,
+        "can_email_customers": False,  # this owner has not confirmed their address
     }
     r = api.patch(
         "/booking-settings",
@@ -58,6 +60,12 @@ def test_settings_defaults_and_update(api, owner):
     assert api.patch("/booking-settings", json={"country_code": None}, headers=owner.headers).json()["country_code"] is None
     # ... and an empty body changes nothing.
     assert api.patch("/booking-settings", json={}, headers=owner.headers).json()["timezone"] == "Asia/Kolkata"
+
+
+def test_owner_emails_can_be_switched_off_and_can_email_customers_is_read_only(api, owner):
+    r = api.patch("/booking-settings", json={"owner_booking_emails": False}, headers=owner.headers)
+    assert (r.status_code, r.json()["owner_booking_emails"]) == (200, False)
+    assert api.patch("/booking-settings", json={"can_email_customers": True}, headers=owner.headers).status_code == 422
 
 
 @pytest.mark.parametrize(

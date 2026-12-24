@@ -8,6 +8,7 @@ not contain a link, a domain, an email address or a line break.
 
 Use the BusinessName type wherever a name is set or edited. safe_business_name
 is for emails: names stored before this rule existed may still break it.
+safe_name does the same for the other names in booking emails, which have no such rule.
 """
 import re
 import unicodedata
@@ -58,9 +59,10 @@ def check_business_name(name: str) -> str:
 BusinessName = Annotated[str, AfterValidator(check_business_name)]
 
 
-def safe_business_name(name: str) -> str:
-    """A stored name, for an email. One that breaks today's rule is defused, not hidden:
-    one line, no "://", "@" or "www.", and a space after every dot, so nothing in it becomes a link."""
+def safe_name(name: str, fallback: str) -> str:
+    """Any name someone typed (business, service, team member, customer), for an email. One that
+    breaks the business-name rule is defused, not hidden: one line, no "://", "@" or "www.", and a
+    space after every dot, so nothing in it becomes a link."""
     try:
         return check_business_name(name)
     except ValueError:
@@ -70,4 +72,9 @@ def safe_business_name(name: str) -> str:
     text = " ".join(text.split())
     if len(text) > BUSINESS_NAME_MAX:
         text = text[: BUSINESS_NAME_MAX - 1].rstrip() + "…"
-    return text or "a business"
+    return text or fallback
+
+
+def safe_business_name(name: str) -> str:
+    """A stored business name, for an email or before login (see safe_name)."""
+    return safe_name(name, "a business")

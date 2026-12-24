@@ -125,6 +125,24 @@ def test_create_with_an_existing_customer_id(api, app_engine, salon):
     assert (b["customer_id"], b["customer_name"], b["contact_name"]) == (str(customer), "Known", None)
 
 
+def test_a_booking_can_have_its_own_email_address_or_no_emails(api, app_engine, salon):
+    customer = add_customer(app_engine, salon.tid, name="Known", email="stored@example.com")
+    payload = {"service_id": salon.service, "start_at": at(10).isoformat(), "customer_id": str(customer)}
+    b = booked(api, salon.owner, {**payload, "contact_email": "other@example.com"})
+    assert (b["contact_email"], b["customer_email"], b["email_customer"]) == ("other@example.com", "stored@example.com", True)
+    b = booked(api, salon.owner, {**payload, "email_customer": False})
+    assert (b["contact_email"], b["email_customer"]) == (None, False)
+    assert book(api, salon.owner, {**payload, "contact_email": "nonsense"}).status_code == 422
+    assert book(api, salon.owner, body(salon, contact_email="a@example.com")).status_code == 422  # use customer.email
+
+
+def test_changing_the_email_choice_under_one_key_is_a_different_request(api, app_engine, salon):
+    payload = body(salon)
+    booked(api, salon.owner, payload, key="k" * 20)
+    r = book(api, salon.owner, {**payload, "email_customer": False}, key="k" * 20)
+    assert (r.status_code, r.json()["code"]) == (422, "idempotency_key_reused")
+
+
 @pytest.mark.parametrize(
     "change",
     [

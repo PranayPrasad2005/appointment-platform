@@ -14,6 +14,7 @@ from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
 
 from .currencies import currency_for_country
+from .customers import can_email_customers
 from .errors import BookingError, CancelCutoffBeyondHorizon, CurrencyRequired, EmptyBookingWindow, InvalidInput, NotFound
 from .schemas import (
     BookingSettingsOut,
@@ -28,7 +29,7 @@ from .schemas import (
 
 SETTINGS_COLUMNS = (
     "timezone", "country_code", "min_lead_minutes", "booking_horizon_days",
-    "cancel_cutoff_minutes", "slot_interval_minutes", "public_booking_enabled",
+    "cancel_cutoff_minutes", "slot_interval_minutes", "public_booking_enabled", "owner_booking_emails",
 )
 STAFF_COLUMNS = ("name", "active", "user_id")
 SERVICE_COLUMNS = ("name", "duration_minutes", "buffer_minutes", "price_minor", "currency", "active")
@@ -50,7 +51,7 @@ def _update(s: Session, table: str, allowed: tuple[str, ...], changes: dict, whe
 
 def get_settings(s: Session) -> BookingSettingsOut:
     row = s.execute(text(f"SELECT {', '.join(SETTINGS_COLUMNS)} FROM tenants")).one()
-    return BookingSettingsOut(**row._mapping)
+    return BookingSettingsOut(**row._mapping, can_email_customers=can_email_customers(s))
 
 
 def update_settings(s: Session, changes: dict) -> BookingSettingsOut:

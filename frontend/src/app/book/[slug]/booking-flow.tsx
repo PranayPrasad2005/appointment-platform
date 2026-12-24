@@ -146,7 +146,7 @@ export function BookingFlow({ slug, info, services }: { slug: string; info: Publ
   }
 
   if (state.step === "done" && state.created) {
-    return <Confirmation slug={slug} info={info} created={state.created} onBookAnother={startOver} />;
+    return <Confirmation slug={slug} info={info} created={state.created} email={state.details?.email ?? ""} onBookAnother={startOver} />;
   }
 
   const steps = visibleSteps(state);

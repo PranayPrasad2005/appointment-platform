@@ -1,20 +1,18 @@
 "use client";
 
 import Link from "next/link";
-import { useState } from "react";
 
 import { BookingDrawer } from "@/components/booking/booking-drawer";
 import { StatusActions } from "@/components/booking/booking-actions";
 import { StatusBadge } from "@/components/booking/status-badge";
 import { BookingLink } from "@/components/dashboard/booking-link";
+import { EmailNotice } from "@/components/dashboard/email-notice";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { EmptyState, ErrorState } from "@/components/ui/empty-state";
 import { Notice } from "@/components/ui/notice";
 import { PageHeader, Section } from "@/components/ui/page-header";
 import { LoadingBlock, Skeleton } from "@/components/ui/skeleton";
-import { useToast } from "@/components/ui/toast";
-import { api, unwrap } from "@/lib/api/client";
 import { userMessage } from "@/lib/api/errors";
 import { useBookingsInRange } from "@/lib/api/hooks/bookings";
 import { useServices } from "@/lib/api/hooks/services";
@@ -103,7 +101,7 @@ export function Today() {
         }
       />
 
-      {!me.email_verified && <VerifyEmailNotice email={me.email} />}
+      <EmailNotice canEmailCustomers={settings.data?.can_email_customers} />
       {!can.manage && staff.data && !mine && (
         <Notice tone="warning" title="Your login is not linked to a team member yet">
           Ask an owner or manager to link it on the Team screen. Until then you cannot see or make bookings.
@@ -325,36 +323,5 @@ function SetupChecklist() {
       </ol>
       {!can.manage && <p className="text-sm text-ink-muted">An owner or manager completes these steps.</p>}
     </Section>
-  );
-}
-
-function VerifyEmailNotice({ email }: { email: string }) {
-  const toast = useToast();
-  const [sending, setSending] = useState(false);
-
-  async function resend() {
-    setSending(true);
-    try {
-      await unwrap(api.POST("/auth/resend-verification"));
-      toast({ title: "Email sent", description: `Check ${email} for the confirmation link.`, tone: "success" });
-    } catch (error) {
-      toast({ title: "Could not send the email", description: userMessage(error), tone: "danger" });
-    } finally {
-      setSending(false);
-    }
-  }
-
-  return (
-    <Notice
-      tone="warning"
-      title="Confirm your email address"
-      action={
-        <Button variant="secondary" size="sm" onClick={resend} loading={sending}>
-          Resend the email
-        </Button>
-      }
-    >
-      Until you do, Hourloom cannot send booking confirmations to your customers.
-    </Notice>
   );
 }

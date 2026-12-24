@@ -25,10 +25,20 @@ export const bookingSchema = z
     date: z.string().refine(isDateKey, "Choose a date."),
     startAt: z.string().min(1, "Choose a time."),
     note: z.string().trim().max(1000, "Keep the note under 1000 characters."),
+    sendEmail: z.boolean(),
+    /** For a customer on file: where this booking's emails go, and the address on file it started from. */
+    contactEmail: z.string().trim().max(254, "At most 254 characters."),
+    storedEmail: z.string(),
   })
   .superRefine((values, ctx) => {
     if (values.customerMode === "existing" && !values.customerId)
       ctx.addIssue({ code: "custom", path: ["customerId"], message: "Find the customer, or add a new one." });
+    if (values.customerMode === "existing" && values.sendEmail) {
+      if (values.contactEmail && !z.email().safeParse(values.contactEmail).success)
+        ctx.addIssue({ code: "custom", path: ["contactEmail"], message: "Enter a valid email address." });
+      if (!values.contactEmail && values.storedEmail)
+        ctx.addIssue({ code: "custom", path: ["contactEmail"], message: "Enter an address, or switch the emails off." });
+    }
     if (values.customerMode === "new") {
       if (!values.name) ctx.addIssue({ code: "custom", path: ["name"], message: "Enter the customer's name." });
       if (values.phone.replace(/\D/g, "").length < 3) ctx.addIssue({ code: "custom", path: ["phone"], message: "Enter a phone number." });
@@ -51,6 +61,9 @@ export function emptyBooking(prefill: { date: string; staffId?: string | null; c
     date: prefill.date,
     startAt: "",
     note: "",
+    sendEmail: true,
+    contactEmail: "",
+    storedEmail: "",
   };
 }
 
@@ -59,12 +72,16 @@ export function toBookingBody(values: BookingValues, customerId: string | null):
   const customer = customerId
     ? { customer_id: customerId }
     : { customer: { name: values.name, phone: values.phone, ...(values.email ? { email: values.email } : {}) } };
+  // Only an address that differs: otherwise the one on file is used, corrections included.
+  const otherEmail = values.customerMode === "existing" && values.contactEmail.toLowerCase() !== values.storedEmail.toLowerCase();
   return {
     service_id: values.serviceId,
     start_at: values.startAt,
     ...(values.staffId !== ANYONE ? { staff_id: values.staffId } : {}),
     ...customer,
     ...(values.note ? { note: values.note } : {}),
+    email_customer: values.sendEmail,
+    ...(values.sendEmail && otherEmail && values.contactEmail ? { contact_email: values.contactEmail } : {}),
     source: "staff",
   };
 }
@@ -74,6 +91,7 @@ export const FIELD_MAP: Record<string, keyof BookingValues> = {
   "customer.name": "name",
   "customer.phone": "phone",
   "customer.email": "email",
+  contact_email: "contactEmail",
   start_at: "startAt",
   service_id: "serviceId",
   staff_id: "staffId",

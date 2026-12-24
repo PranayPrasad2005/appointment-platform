@@ -19,6 +19,7 @@ export const INFO: PublicInfo = {
   min_lead_minutes: 60,
   booking_horizon_days: 20,
   cancel_cutoff_minutes: 1440,
+  emails_customers: true,
 };
 
 export const ASHA = { id: "aaaa0000-0000-4000-8000-000000000001", name: "Asha" };

@@ -46,6 +46,20 @@ describe("Today", () => {
     expect(currentUrl().searchParams.get("booking")).toBe(next.id);
   });
 
+  it("warns owners while customers get no emails, and nobody once an owner has confirmed", async () => {
+    const settings = (can: boolean) => ({ "GET /booking-settings": () => json(200, { ...SETTINGS, can_email_customers: can }) });
+    const first = renderDashboard(<Today />, { routes: routes([], [], settings(false)) });
+    expect(await screen.findByText("Your customers get no emails yet")).toBeInTheDocument();
+    first.unmount();
+    const second = renderDashboard(<Today />, { role: "staff", routes: routes([], [], settings(false)) });
+    await screen.findByText("Nothing booked today");
+    expect(screen.queryByText("Your customers get no emails yet")).not.toBeInTheDocument();
+    second.unmount();
+    renderDashboard(<Today />, { routes: routes([], [], settings(true)) });
+    await screen.findByText("Nothing booked today");
+    expect(screen.queryByText("Your customers get no emails yet")).not.toBeInTheDocument();
+  });
+
   it("shows a clear empty state with the next step", async () => {
     renderDashboard(<Today />, { routes: routes([]) });
     expect(await screen.findByText("Nothing booked today")).toBeInTheDocument();

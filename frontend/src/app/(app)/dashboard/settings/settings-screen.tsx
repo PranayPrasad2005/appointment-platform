@@ -5,6 +5,7 @@ import { useEffect, useMemo, useState } from "react";
 import { Controller, useForm, useWatch } from "react-hook-form";
 
 import { BookingLink } from "@/components/dashboard/booking-link";
+import { EmailNotice } from "@/components/dashboard/email-notice";
 import { Button } from "@/components/ui/button";
 import { Combobox } from "@/components/ui/combobox";
 import { ConfirmDialog } from "@/components/ui/confirm-dialog";
@@ -121,6 +122,7 @@ function SettingsForm({ settings, options, readOnly }: { settings: BookingSettin
 
   return (
     <form method="post" onSubmit={submit} noValidate className="flex flex-col gap-4">
+      <EmailNotice canEmailCustomers={settings.can_email_customers} onlyCustomers />
       <fieldset disabled={readOnly} className="contents">
         <Section id="place" title="Where you are" description="Dates and times everywhere in Hourloom use this timezone, whatever your phone is set to.">
           <div className="grid gap-2 sm:grid-cols-2">
@@ -276,6 +278,21 @@ function SettingsForm({ settings, options, readOnly }: { settings: BookingSettin
             <p className="text-sm font-medium text-ink">Your booking link</p>
             <BookingLink slug={me.tenant.slug} name={me.tenant.name} enabled={settings.public_booking_enabled} />
           </div>
+          <FormField
+            label="Email owners about online bookings"
+            hint="Each owner with a confirmed address gets a message when a customer books or cancels online."
+            error={errors.ownerEmails?.message}
+          >
+            {(control_) => (
+              <Controller
+                control={control}
+                name="ownerEmails"
+                render={({ field }) => (
+                  <Switch {...control_} ref={field.ref} checked={field.value} onCheckedChange={field.onChange} disabled={readOnly} />
+                )}
+              />
+            )}
+          </FormField>
         </Section>
       </fieldset>
 

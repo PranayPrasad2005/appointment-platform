@@ -33,6 +33,7 @@ import { applyServerErrors } from "@/lib/forms/server-errors";
 import { ownStaff, useCan, useMe } from "@/lib/session/me";
 import { useSearchState } from "@/lib/use-search-state";
 
+import { ConfirmationEmail } from "./confirmation-email";
 import { ANYONE, bookingSchema, emptyBooking, FIELD_MAP, groupSlots, toBookingBody, type BookingValues } from "./booking-form";
 
 /** A booking made at the front desk or on the phone (source "staff"). */
@@ -50,7 +51,7 @@ export function NewBooking() {
     return <ErrorState message={userMessage(failed)} onRetry={() => (settings.refetch(), services.refetch(), staff.refetch())} />;
 
   const mine = ownStaff(me, staff.data);
-  const header = <PageHeader title="New booking" description="For a walk-in or a phone call. The customer gets the usual confirmation." />;
+  const header = <PageHeader title="New booking" description="For a walk-in or a phone call." />;
   if (!can.manage && !mine)
     return (
       <>
@@ -67,6 +68,7 @@ export function NewBooking() {
       {header}
       <BookingForm
         timezone={settings.data.timezone}
+        canEmail={settings.data.can_email_customers}
         services={services.data.filter((service) => service.active && (can.manage || mine!.service_ids.includes(service.id)))}
         staff={staff.data.filter((member) => member.active)}
         mine={can.manage ? null : mine}
@@ -85,12 +87,15 @@ export function NewBooking() {
 
 function BookingForm({
   timezone,
+  canEmail,
   services,
   staff,
   mine,
   initial,
 }: {
   timezone: string;
+  /** Whether this business may email its customers (an owner has confirmed their address). */
+  canEmail: boolean;
   services: { id: string; name: string; duration_minutes: number; price_minor: number; currency: string }[];
   staff: Staff[];
   /** The staff login's own staff member; null for owners and managers. */
@@ -314,6 +319,10 @@ function BookingForm({
             />
           )}
         </FormField>
+      </Section>
+
+      <Section id="email" title="Confirmation email">
+        <ConfirmationEmail form={form} canEmail={canEmail} phoneMayMatch={mine !== null} />
       </Section>
 
       <Section id="note" title="Note">

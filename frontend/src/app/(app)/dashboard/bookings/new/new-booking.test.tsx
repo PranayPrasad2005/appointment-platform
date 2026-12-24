@@ -65,12 +65,79 @@ describe("NewBooking", () => {
       start_at: SLOT_10.start_at,
       customer_id: CUSTOMER.id,
       note: "Walk-in",
+      email_customer: true,
       source: "staff",
     });
     expect(post.headers["idempotency-key"]).toMatch(/^[0-9a-f-]{36}$/);
     expect(calls.find((call) => call.route === "GET /availability")?.search).toContain(`from=${DATE}`);
     await waitFor(() => expect(currentUrl().pathname).toBe("/dashboard/calendar"));
     expect(currentUrl().searchParams.get("booking")).toBe(created.id);
+  });
+
+  describe("the confirmation email", () => {
+    async function toEmail(settings = {}, customer = {}) {
+      const { calls } = renderDashboard(<NewBooking />, {
+        routes: {
+          ...base,
+          "GET /booking-settings": () => json(200, { ...SETTINGS, ...settings }),
+          [`GET /customers/${CUSTOMER.id}`]: () => json(200, { ...CUSTOMER, ...customer }),
+          "GET /availability": () => json(200, { timezone: "Asia/Kolkata", slots: [SLOT_10] }),
+          "POST /bookings": () => json(201, bookingAt(60)),
+        },
+      });
+      await pickCustomerAndService();
+      await userEvent.click(await screen.findByRole("button", { name: "10:00 am" }));
+      return calls;
+    }
+    const send = () => userEvent.click(screen.getByRole("button", { name: "Book" }));
+
+    it("shows the address on file and sends a changed one for this booking only", async () => {
+      const calls = await toEmail();
+      const field = await screen.findByLabelText("Send to");
+      expect(field).toHaveValue(CUSTOMER.email);
+      await userEvent.clear(field);
+      await send();
+      expect(await screen.findByText("Enter an address, or switch the emails off.")).toBeInTheDocument();
+      await userEvent.type(field, "other@example.com");
+      await send();
+      await waitFor(() => expect(posts(calls)).toHaveLength(1));
+      expect(posts(calls)[0]!.body).toMatchObject({ customer_id: CUSTOMER.id, contact_email: "other@example.com" });
+      expect(calls.some((call) => call.route.startsWith("PATCH /customers"))).toBe(false);
+    });
+
+    it("can be switched off", async () => {
+      const calls = await toEmail();
+      await screen.findByLabelText("Send to");
+      await userEvent.click(screen.getByRole("switch", { name: "Email the customer about this booking" }));
+      expect(screen.queryByLabelText("Send to")).not.toBeInTheDocument();
+      await send();
+      await waitFor(() => expect(posts(calls)).toHaveLength(1));
+      expect(posts(calls)[0]!.body).toMatchObject({ email_customer: false });
+      expect(posts(calls)[0]!.body).not.toHaveProperty("contact_email");
+    });
+
+    it("may stay empty for a customer without an address", async () => {
+      const calls = await toEmail({}, { email: null });
+      expect(await screen.findByLabelText("Send to")).toHaveValue("");
+      expect(screen.getByText(/has no email on file/)).toBeInTheDocument();
+      await send();
+      await waitFor(() => expect(posts(calls)).toHaveLength(1));
+      expect(posts(calls)[0]!.body).not.toHaveProperty("contact_email");
+    });
+
+    it("follows the address typed for a new customer", async () => {
+      renderDashboard(<NewBooking />, { routes: base });
+      await userEvent.click(await screen.findByRole("button", { name: "Add a new customer" }));
+      expect(screen.getByText("No email address entered, so nothing is sent.")).toBeInTheDocument();
+      await userEvent.type(screen.getByLabelText(/^Email$/), "new@example.com");
+      expect(screen.getByText("new@example.com")).toBeInTheDocument();
+    });
+
+    it("is not promised while the business cannot email customers", async () => {
+      await toEmail({ can_email_customers: false });
+      expect(screen.getByText("No email will be sent")).toBeInTheDocument();
+      expect(screen.queryByRole("switch")).not.toBeInTheDocument();
+    });
   });
 
   it("refreshes the slots after 409 slot_taken and keeps the rest of the form", async () => {
@@ -198,6 +265,7 @@ describe("NewBooking", () => {
       service_id: SERVICE.id,
       start_at: SLOT_15.start_at,
       staff_id: ASHA.id,
+      email_customer: true,
       customer: { name: "Ravi", phone: "+91 99999 00000" },
       source: "staff",
     });

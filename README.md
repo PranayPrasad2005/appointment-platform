@@ -5,6 +5,8 @@ Multi-tenant appointment and customer-engagement platform. Design: `docs/design.
 Done so far:
 - **Phase 1 (foundation):** FastAPI skeleton, PostgreSQL with row-level security, Docker Compose, CI.
 - **Phase 2 (auth and email):** global accounts with tenant memberships; signup, login (with tenant selection), refresh rotation, logout, email verification, password recovery; Argon2id; rate limits; a Redis-queued email worker with Resend and console providers.
+- **Phase 3 (bookings):** booking engine, dashboard and public booking pages (`frontend/`), invitations and members.
+- **Phase 4a (events and booking emails):** outbox publisher, confirmation and cancellation emails, owner notices, daily cleanup.
 
 ## Run locally
     docker compose up -d postgres redis
@@ -13,6 +15,7 @@ Done so far:
     alembic upgrade head            # as the database owner
     uvicorn app.main:app --reload   # terminal 1
     python -m app.email.worker      # terminal 2: prints emails in development
+    python -m app.publisher         # terminal 3: hands booking events to the worker
 
 Step-by-step instructions for Windows, with expected output and common errors: `SETUP.md`. How it works and why: `UNDERSTANDING.md`.
 

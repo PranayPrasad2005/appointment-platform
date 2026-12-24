@@ -45,9 +45,9 @@ Web traffic enters through Caddy; chat webhooks reach the core API and call audi
 | Component | Responsibility | Owns |
 | --- | --- | --- |
 | Core API | Authentication, tenants, bookings, customers, webhook intake, agent tools, dashboard endpoints | Business rules and every write to PostgreSQL |
-| Workers | Email and WhatsApp sending, agent turns, reminders, outbox publishing, retries | Delivery and its logs |
+| Workers | Email and WhatsApp sending, agent turns, reminders, outbox publishing, retention cleanup, integrations that use a customer's own credentials (calendar sync), retries | Delivery and its logs |
 | Voice gateway | Answering calls, WebRTC audio, speech-to-text, text-to-speech, barge-in | Call session state only |
-| n8n | Scheduled and event-driven workflows, third-party integrations | Workflow definitions, not business data |
+| n8n | Scheduled and event-driven workflows built by us, using only our own credentials | Workflow definitions, not business data |
 | Redis | Job queue, cache, rate limits, idempotency keys | Temporary data |
 | PostgreSQL | All durable data with tenant isolation, vector memory | Source of truth |
 | Caddy | HTTPS, routing, request limits | Public edge |
@@ -64,7 +64,7 @@ One backend language for the core and the AI work, one frontend language, and bo
 | Database | PostgreSQL 16, pgvector, PgBouncer | Transactions, constraints, row-level security, vector search | Vertical scaling first; replicas later |
 | Cache and queue | Redis | Rate limits, sessions, job queue, idempotency keys | Not durable enough to be a source of truth |
 | Frontend | TypeScript, Next.js (App Router), Tailwind with your own design tokens | Server rendering for public booking pages; strong dashboard tooling | A new language to learn |
-| Automation | n8n, self-hosted, behind the private network | Visual workflows for follow-ups and integrations | Licence limits if embedded in a product sold to customers |
+| Automation | n8n, self-hosted, behind the private network | Visual workflows for follow-ups and integrations | Licence forbids letting customers build or change workflows |
 | Email | Resend, Postmark or SES via one provider interface | Deliverability, bounce handling, templates | Provider cost per message |
 | Messaging and calls | WhatsApp Business Platform (Cloud API) | Official, supported, signed webhooks | Template approval, pricing, policy rules |
 | LLM | Gemini or another provider behind one adapter | Swap models by cost and quality | Adapter must hide provider differences |
@@ -102,7 +102,8 @@ Every business-owned row carries a `tenant_id`, and PostgreSQL row-level securit
 | calls | Voice call records | provider\_call\_id (unique), duration, transcript\_ref, outcome |
 | agent\_runs | One row per agent turn | model, tool calls, tokens, cost, latency |
 | notification\_log | Every email and WhatsApp sent | type, channel, provider\_id, status, attempts |
-| outbox\_events | Events waiting for delivery | event\_type, payload, created\_at, published\_at |
+| outbox\_events | What happened, written with the change itself | event\_type, payload, created\_at |
+| outbox\_deliveries | One row per event and target | target, status (pending, delivered, dead), attempts, next\_attempt\_at, last\_error |
 | idempotency\_keys | Duplicate-delivery protection | key (unique), result hash, expires\_at |
 | audit\_log | Who changed what | actor, action, entity, before and after |
 
@@ -148,7 +149,7 @@ The backend sends every authentication email itself, through a queue and a trans
 
 PostgreSQL is the source of truth; n8n reacts to events the app publishes and calls back through authenticated endpoints. n8n never owns customer or booking data.
 
-**Outbox pattern.** When a booking changes, the API writes the booking and an `outbox_events` row in the same database transaction. A publisher process reads unpublished rows, delivers them, and marks them published. If the app crashes after the commit, the event is still delivered; if delivery fails, it retries. Consumers must tolerate duplicates, so each event has a unique id.
+**Outbox pattern.** When a booking changes, the API writes the booking and an `outbox_events` row in the same database transaction. The same transaction writes one `outbox_deliveries` row per target. Publisher processes (any number) claim due deliveries, hand each to its target and record the result per target, so one failing target never repeats another. If the app crashes after the commit, the event is still delivered; if delivery fails, it retries with backoff and then stays as `dead`. Consumers must tolerate duplicates, so each delivery has a unique id.
 
 **Delivery targets**
 
@@ -160,7 +161,12 @@ PostgreSQL is the source of truth; n8n reacts to events the app publishes and ca
 - Appointment reminders and no-show follow-ups on a schedule.
 - Review requests after completed visits.
 - Daily digest to the business owner.
-- Integrations a tenant may want: Google Calendar sync, spreadsheet export, CRM push.
+
+**Integrations with a customer's own account run in our backend, not in n8n:** Google Calendar sync, spreadsheet export, CRM push. They need each business's own tokens for its own accounts.
+
+- Those tokens belong in our database, encrypted and under the same row-level security as the rest of that business's data. n8n's credential store is shared: one instance, one key, no notion of our tenants.
+- A calendar decides which slots are open, so it is part of the booking rules, which n8n must not own (below).
+- Our workers already give retries, limits and logs per tenant.
 
 **What n8n does not do:** authentication email, payment or booking decisions, or anything that must succeed for the product to work. If n8n is down, bookings, login and recovery still work; reminders catch up when it returns, driven by the outbox.
 
@@ -170,7 +176,7 @@ PostgreSQL is the source of truth; n8n reacts to events the app publishes and ca
 - Calls the API with a scoped service credential that cannot cross tenants without an explicit tenant id, and every call is logged.
 - Workflows are exported as JSON and stored in the repository; changes go through review.
 - Credentials live in n8n's encrypted store with a managed encryption key.
-- Check the Sustainable Use License before offering n8n workflows as a feature that customers use directly.
+- Licence: the Community edition (Sustainable Use License) lets us run workflows **we** build behind our product. It does not let customers build or configure workflows through our product, in any interface. By n8n's [licence FAQ](https://docs.n8n.io/n8n-community-license/community-license/license-faq) (read 2026-12-25), the test is who controls the workflow logic, not whose credentials are used; so keeping customers' credentials out of n8n is our own security decision, not a licence duty. Ask license@n8n.io before any use the FAQ does not clearly cover.
 
 **Reliability rules for all jobs**
 
@@ -427,7 +433,7 @@ The biggest risks are outside your code: WhatsApp eligibility and policy, and th
 | Voice response delay | Slow replies make callers hang up | Measure from the first prototype; keep replies short; choose providers by measured delay |
 | Running costs of speech and model calls | Voice and long chats cost more per interaction than text | Per-call and per-tenant ceilings; cost recorded per agent turn |
 | Agent mistakes | A wrong booking or a data leak harms a real customer | Confirmation turns, tool scoping, evaluation set, easy human handoff |
-| n8n licence | The Community licence limits some commercial uses | Read the licence before offering workflows to customers as a feature |
+| n8n licence | The Community licence forbids letting customers build or configure workflows | Only we build workflows; read the FAQ again before launch, and ask n8n if unsure |
 | Scope | Eight components is a large build for one developer | Gates, phase order, and a rule that nothing new starts until the gate passes |
 | Privacy and legal duties | Phone numbers, transcripts and recordings are personal data | Consent records, retention limits, deletion on request, professional review before launch |
 

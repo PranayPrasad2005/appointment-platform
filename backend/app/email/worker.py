@@ -11,7 +11,9 @@ How a job moves (all Redis keys):
   email:done:<job id>     marks a job as handled (kept 7 days), so a job delivered twice runs once.
 
 Job kinds: "email" (render a template and send it), "booking_email" (check the
-booking again, then render and send; see booking/emails.py) and "password_reset_requested"
+booking again, then render and send; see booking/emails.py), "automation_email" (the
+same for reminders, follow-ups and summaries; automation/emails.py; it may also wait
+in the delayed set for the end of quiet hours) and "password_reset_requested"
 (look up the address; for an account, create a reset token and queue a
 reset_password email; for no account, do nothing).
   lock:email-worker       held by the one running worker (see WorkerLock).
@@ -43,10 +45,11 @@ import redis
 from sqlalchemy import text
 
 from ..auth import service as auth_service
+from ..automation import emails as automation_emails
 from ..booking import emails as booking_emails
 from ..db import tenant_session, user_session
 from ..queue import EMAIL_QUEUE, redis_client
-from .jobs import BOOKING_EMAIL, PASSWORD_RESET_REQUESTED, queue_reset_email
+from .jobs import AUTOMATION_EMAIL, BOOKING_EMAIL, PASSWORD_RESET_REQUESTED, queue_reset_email
 from .providers import (
     AlreadyAcceptedError,
     EmailMessage,
@@ -219,7 +222,7 @@ class EmailWorker:
     # --- one job --------------------------------------------------------------
 
     def process(self, raw: str) -> str:
-        """Handle one raw job: sent, skipped, retry, dead, queued_reset or no_account."""
+        """Handle one raw job: sent, skipped, waiting, retry, dead, queued_reset or no_account."""
         try:
             kind = json.loads(raw).get("kind")
         except (ValueError, AttributeError) as exc:
@@ -227,7 +230,9 @@ class EmailWorker:
         if kind == PASSWORD_RESET_REQUESTED:
             return self._reset_requested(raw)
         if kind == BOOKING_EMAIL:
-            return self._booking_email(raw)
+            return self._checked_email(raw, booking_emails.EmailRequest, booking_emails.prepare)
+        if kind == AUTOMATION_EMAIL:
+            return self._checked_email(raw, automation_emails.MessageRequest, automation_emails.prepare)
         return self._send_email(raw)
 
     def _reset_requested(self, raw: str) -> str:
@@ -257,26 +262,31 @@ class EmailWorker:
         log.info("password reset request %s handled", job_id)
         return outcome
 
-    def _booking_email(self, raw: str) -> str:
+    def _checked_email(self, raw: str, request_type, prepare) -> str:
         """Decide now whether the email is still right, then send it like any other."""
         try:
             job = json.loads(raw)
-            request = booking_emails.EmailRequest.from_job(job)
+            request = request_type.from_job(job)
         except (ValueError, KeyError, TypeError, AttributeError) as exc:
             return self._dead({}, f"malformed job: {exc!r}")
         done = DONE_PREFIX + job["id"]
         if self.r.exists(done):
-            log.info("booking email %s already handled, skipping", job["id"])
+            log.info("%s %s already handled, skipping", job["kind"], job["id"])
             return "skipped"
         try:
             with tenant_session(request.tenant_id) as s:
-                decision = booking_emails.prepare(s, request, datetime.fromtimestamp(self.clock(), UTC))
+                decision = prepare(s, request, datetime.fromtimestamp(self.clock(), UTC))
         except Exception as exc:  # database trouble: nothing was sent, try again
-            log.exception("could not prepare booking email %s", job["id"])
+            log.exception("could not prepare %s %s", job["kind"], job["id"])
             return self._retry_or_dead(job, repr(exc))
 
+        if isinstance(decision, automation_emails.Wait):
+            # Not a failure: the attempt is not counted, and the job is checked again then.
+            self.r.zadd(DELAYED, {json.dumps(job): decision.until.timestamp()})
+            log.info("%s %s waits until %s", job["kind"], job["id"], decision.until.isoformat())
+            return "waiting"
         if isinstance(decision, booking_emails.Skip):
-            log.info("booking email %s not sent: %s", job["id"], decision.reason)
+            log.info("%s %s not sent: %s", job["kind"], job["id"], decision.reason)
             if decision.to:
                 named = _with_recipient(job, decision.template, decision.to)
                 self._record(_job_owner(job), named, "skipped", job.get("attempts", 0), error=decision.reason)
@@ -286,7 +296,7 @@ class EmailWorker:
         if isinstance(decision, booking_emails.TooLate):
             return self._dead(named, decision.reason)
         # The transaction above has committed: the link works and the attempt is on record.
-        outcome = self._deliver(job, named, decision.context)
+        outcome = self._deliver(job, named, decision.context, decision.headers)
         if outcome == "sent":
             booking_emails.count_sent(decision)
         return outcome
@@ -308,7 +318,7 @@ class EmailWorker:
             return "skipped"
         return self._deliver(job, job, context)
 
-    def _deliver(self, job: dict, named: dict, context: dict) -> str:
+    def _deliver(self, job: dict, named: dict, context: dict, headers: dict[str, str] | None = None) -> str:
         """Render, send and record. `job` is what a retry puts back in the queue; `named` is the
         same job with its template and address, for the logs (one and the same for "email" jobs)."""
         job_id, template, to = job["id"], named["payload"]["template"], named["payload"]["to"]
@@ -318,7 +328,8 @@ class EmailWorker:
             return self._dead(named, str(exc))
 
         message = EmailMessage(
-            to=to, subject=rendered.subject, text=rendered.text, html=rendered.html, idempotency_key=job_id
+            to=to, subject=rendered.subject, text=rendered.text, html=rendered.html, idempotency_key=job_id,
+            headers=headers or {},
         )
         try:
             provider_id = self.provider.send(message)

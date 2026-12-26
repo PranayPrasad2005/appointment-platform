@@ -15,7 +15,7 @@ const securityHeaders = [
 // the fragment anyway; no-referrer also keeps the page's address out of any
 // request it makes, belt and braces. The manage page keeps its token in the
 // address bar (the link is reusable), so it needs this most.
-const tokenPages = ["/verify-email", "/reset-password", "/accept-invite", "/book/:slug/manage"];
+const tokenPages = ["/verify-email", "/reset-password", "/accept-invite", "/unsubscribe", "/book/:slug/manage"];
 
 // Development only: other hostnames allowed to load the dev server's assets,
 // e.g. your PC's Wi-Fi address when testing on a phone

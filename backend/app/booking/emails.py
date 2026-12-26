@@ -16,8 +16,8 @@ customer name either: anyone can type a name and someone else's address, and the
 result would be their words sent by us. Every other name goes through safe_name.
 """
 import uuid
-from dataclasses import dataclass
-from datetime import datetime, timedelta
+from dataclasses import dataclass, field
+from datetime import date, datetime, timedelta
 from zoneinfo import ZoneInfo
 
 from sqlalchemy import text
@@ -88,6 +88,7 @@ class Ready:
     to: str
     context: dict[str, str]
     limit: Limit  # count it with count_sent() once the provider has accepted it
+    headers: dict[str, str] = field(default_factory=dict)
 
 
 @dataclass(frozen=True)
@@ -114,9 +115,7 @@ def prepare(s: Session, request: EmailRequest, now: datetime) -> Ready | Skip | 
     On Ready it has also stored the manage link and marked the attempt as
     "sending" in notification_log, so the caller must commit before sending.
     """
-    earlier = s.execute(
-        text("SELECT status, first_attempt_at FROM notification_log WHERE job_id = :id"), {"id": request.id}
-    ).first()
+    earlier = earlier_attempt(s, request.id)
     if earlier and earlier.status == "sent":
         return Skip("already sent")
     try:
@@ -128,19 +127,14 @@ def prepare(s: Session, request: EmailRequest, now: datetime) -> Ready | Skip | 
         return Skip(f"the booking is now {booking.status}", template)
     if booking.start_at <= now:
         return Skip("the booking has already started", template)
-    business = s.execute(
-        text(
-            "SELECT name, slug, timezone, public_booking_enabled, owner_booking_emails, cancel_cutoff_minutes "
-            "FROM tenants WHERE id = app_current_tenant()"
-        )
-    ).one()
+    business = load_business(s)
 
     if request.audience == OWNER:
         if not business.owner_booking_emails:
             return Skip("owner emails are switched off", template)
         if booking.cancelled_by_user_id == request.user_id:
             return Skip("this owner cancelled it", template)
-        to = _owner_address(s, request.user_id)
+        to = owner_address(s, request.user_id)
         if to is None:
             return Skip("no longer an owner with a confirmed address", template)
         limit = OWNER_EMAILS_PER_ADDRESS
@@ -154,22 +148,14 @@ def prepare(s: Session, request: EmailRequest, now: datetime) -> Ready | Skip | 
             return Skip("no owner has confirmed their email address", template, to)
         limit = CUSTOMER_EMAILS_PER_ADDRESS
 
-    if earlier and earlier.first_attempt_at and now - earlier.first_attempt_at > RESEND_WINDOW:
+    if too_late_to_retry(earlier, now):
         return TooLate(template, to)
     # Someone whose appointment the business cancelled must hear of it, even if a
     # stranger used up their limit through public forms.
-    if not (request.audience == CUSTOMER and booking.cancelled_by == "user"):
-        try:
-            ratelimit.check(limit, mailbox(to))
-        except ratelimit.RateLimited:
-            return Skip("daily limit for this address reached", template, to)
+    if not (request.audience == CUSTOMER and booking.cancelled_by == "user") and limit_reached(limit, to):
+        return Skip("daily limit for this address reached", template, to)
 
-    context = {
-        "business_name": safe_business_name(business.name),
-        "service_name": safe_name(booking.service_name, "your appointment"),
-        "staff_name": safe_name(booking.staff_name, "our team"),
-        "when": when(booking.start_at, booking.end_at, business.timezone),
-    }
+    context = booking_context(booking, business)
     if request.audience == OWNER:
         context |= {
             "customer_name": safe_name(booking.contact_name or booking.customer_name, "a customer"),
@@ -184,18 +170,75 @@ def prepare(s: Session, request: EmailRequest, now: datetime) -> Ready | Skip | 
             else f"Your booking with {name} is cancelled, as you asked."
         )
     elif business.public_booking_enabled:  # else the manage page is a 404
-        token = service.issue_manage_link(s, request.tenant_id, booking, service.email_link_token(request.id))
-        context["manage_url"] = service.manage_url(business.slug, token)
-        until = booking.start_at - timedelta(minutes=business.cancel_cutoff_minutes)
-        context["cancel_rule"] = (
-            f"You can cancel online until {moment(until, business.timezone)}. "
-            "Anyone with this link can cancel the booking, so do not share it."
-            if until > now
-            else f"It is too late to cancel online. If you cannot make it, please contact {context['business_name']}."
-        )
+        context |= manage_context(s, request.tenant_id, request.id, booking, business, now)
     else:
         template = "booking_confirmed_no_link"
 
+    record_attempt(s, request.tenant_id, request.id, template, to, now)
+    return Ready(template, to, context, limit)
+
+
+# --- pieces shared with the automated messages (app/automation/emails.py) ------------------------
+
+def earlier_attempt(s: Session, job_id: uuid.UUID):
+    return s.execute(
+        text("SELECT status, first_attempt_at FROM notification_log WHERE job_id = :id"), {"id": job_id}
+    ).first()
+
+
+def too_late_to_retry(earlier, now: datetime) -> bool:
+    return bool(earlier and earlier.first_attempt_at and now - earlier.first_attempt_at > RESEND_WINDOW)
+
+
+def load_business(s: Session):
+    """What emails need to know about the current tenant."""
+    return s.execute(
+        text(
+            "SELECT name, slug, timezone, public_booking_enabled, owner_booking_emails, cancel_cutoff_minutes, "
+            "reminder_emails, daily_summary_emails, review_requests_since, no_show_emails_since, review_link "
+            "FROM tenants WHERE id = app_current_tenant()"
+        )
+    ).one()
+
+
+def limit_reached(limit: Limit, to: str) -> bool:
+    try:
+        ratelimit.check(limit, mailbox(to))
+    except ratelimit.RateLimited:
+        return True
+    return False
+
+
+def booking_context(booking: service.BookingView, business) -> dict[str, str]:
+    return {
+        "business_name": safe_business_name(business.name),
+        "service_name": safe_name(booking.service_name, "your appointment"),
+        "staff_name": safe_name(booking.staff_name, "our team"),
+        "when": when(booking.start_at, booking.end_at, business.timezone),
+    }
+
+
+def manage_context(s: Session, tenant_id, job_id: uuid.UUID, booking: service.BookingView, business, now: datetime) -> dict[str, str]:
+    """The manage link for one email, stored (hash only), and what it says about cancelling."""
+    token = service.issue_manage_link(s, tenant_id, booking, service.email_link_token(job_id))
+    until = booking.start_at - timedelta(minutes=business.cancel_cutoff_minutes)
+    return {"manage_url": service.manage_url(business.slug, token), "cancel_rule": cancel_rule(until, business, now)}
+
+
+def cancel_rule(until: datetime, business, now: datetime) -> str:
+    if until > now:
+        return (
+            f"You can cancel online until {moment(until, business.timezone)}. "
+            "Anyone with this link can cancel the booking, so do not share it."
+        )
+    return (
+        "It is too late to cancel online. If you cannot make it, please contact "
+        f"{safe_business_name(business.name)}."
+    )
+
+
+def record_attempt(s: Session, tenant_id, job_id: uuid.UUID, template: str, to: str, now: datetime) -> None:
+    """Mark the job as "sending". The caller commits this before the provider is called."""
     s.execute(
         text(
             "INSERT INTO notification_log (tenant_id, channel, job_id, template, recipient, status, first_attempt_at) "
@@ -204,9 +247,8 @@ def prepare(s: Session, request: EmailRequest, now: datetime) -> Ready | Skip | 
             "recipient = EXCLUDED.recipient, status = 'sending', updated_at = now(), "
             "first_attempt_at = coalesce(notification_log.first_attempt_at, EXCLUDED.first_attempt_at)"
         ),
-        {"t": request.tenant_id, "id": request.id, "template": template, "to": to, "now": now},
+        {"t": tenant_id, "id": job_id, "template": template, "to": to, "now": now},
     )
-    return Ready(template, to, context, limit)
 
 
 def count_sent(ready: Ready) -> None:
@@ -219,21 +261,25 @@ def customer_address(booking: service.BookingView) -> str | None:
     return booking.customer_email if booking.source == "staff" else None
 
 
-def owners_to_notify(s: Session) -> list[uuid.UUID]:
-    """Every owner of the current tenant with a confirmed address, unless the business switched it off."""
+def confirmed_owners(s: Session) -> list[uuid.UUID]:
+    """Every owner of the current tenant with a confirmed address."""
     return list(
         s.execute(
             text(
                 "SELECT m.user_id FROM memberships m JOIN users u ON u.id = m.user_id "
-                "JOIN tenants t ON t.id = m.tenant_id "
                 "WHERE m.tenant_id = app_current_tenant() AND m.role = 'owner' "
-                "AND u.email_verified_at IS NOT NULL AND t.owner_booking_emails ORDER BY m.user_id"
+                "AND u.email_verified_at IS NOT NULL ORDER BY m.user_id"
             )
         ).scalars()
     )
 
 
-def _owner_address(s: Session, user_id: uuid.UUID) -> str | None:
+def owners_to_notify(s: Session) -> list[uuid.UUID]:
+    """Who hears about online bookings: nobody, if the business switched that off."""
+    return confirmed_owners(s) if load_business(s).owner_booking_emails else []
+
+
+def owner_address(s: Session, user_id: uuid.UUID) -> str | None:
     return s.execute(
         text(
             "SELECT u.email FROM memberships m JOIN users u ON u.id = m.user_id "
@@ -264,8 +310,13 @@ def _clock(local: datetime) -> str:
     return f"{local.hour % 12 or 12}:{local.minute:02d} {'am' if local.hour < 12 else 'pm'}"
 
 
-def _day(local: datetime) -> str:
+def _day(local: date) -> str:
     return f"{_DAYS[local.weekday()]}, {local.day} {_MONTHS[local.month - 1]} {local.year}"
+
+
+def day_words(day: date) -> str:
+    """ "Monday, 4 January 2027" """
+    return _day(day)
 
 
 def _zone(local: datetime, timezone: str) -> str:

@@ -1,4 +1,4 @@
-import { fireEvent, screen, waitFor } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 
@@ -87,6 +87,52 @@ describe("SettingsScreen", () => {
     await waitFor(() => expect(calls.find((call) => call.route === "PATCH /booking-settings")?.body).toEqual({ owner_booking_emails: false }));
   });
 
+  it("needs a review link before review requests go on, and saves both", async () => {
+    const { calls } = renderDashboard(<SettingsScreen />, {
+      routes: {
+        ...routes,
+        "PATCH /booking-settings": () => json(200, { ...SETTINGS, review_request_emails: true, review_link: "https://g.page/r/asha" }),
+      },
+    });
+    await userEvent.click(await screen.findByRole("switch", { name: "Ask for a review" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save settings" }));
+    expect(await screen.findByText(/Add your review link/)).toBeInTheDocument();
+    const link = screen.getByLabelText("Review link");
+    for (const bad of ["http://g.page/r/asha", "https://google.com@evil.example/", "g.page"]) {
+      fireEvent.change(link, { target: { value: bad } });
+      await userEvent.click(screen.getByRole("button", { name: "Save settings" }));
+      expect(await screen.findByText(/starts with https/)).toBeInTheDocument();
+    }
+    expect(calls.some((call) => call.route === "PATCH /booking-settings")).toBe(false);
+
+    fireEvent.change(link, { target: { value: " https://g.page/r/asha " } });
+    await userEvent.click(screen.getByRole("button", { name: "Save settings" }));
+    await waitFor(() =>
+      expect(calls.find((call) => call.route === "PATCH /booking-settings")?.body).toEqual({
+        review_request_emails: true,
+        review_link: "https://g.page/r/asha",
+      }),
+    );
+  });
+
+  it("previews with the unsaved link and names the website it really opens", async () => {
+    const { calls } = renderDashboard(<SettingsScreen />, {
+      routes: {
+        ...routes,
+        "GET /booking-settings/automations/review_request/preview": () =>
+          json(200, { subject: "How was your visit?", text: "Hello,\nplease review us.", review_host: "xn--ggle-55da.com" }),
+      },
+    });
+    const link = "https://g\u043e\u043egle.com/r"; // Cyrillic letters that look like "oo"
+    fireEvent.change(await screen.findByLabelText("Review link"), { target: { value: link } });
+    await userEvent.click(screen.getByRole("button", { name: "Preview: Ask for a review" }));
+    const dialog = await screen.findByRole("dialog", { name: "Preview: Review request" });
+    expect(await within(dialog).findByText("How was your visit?")).toBeInTheDocument();
+    expect(within(dialog).getByText("xn--ggle-55da.com")).toBeInTheDocument();
+    expect(new URLSearchParams(calls.at(-1)!.search).get("review_link")).toBe(link);
+    expect(calls.some((call) => call.route === "PATCH /booking-settings")).toBe(false);
+  });
+
   it("warns that customers get no emails yet", async () => {
     renderDashboard(<SettingsScreen />, {
       routes: { ...routes, "GET /booking-settings": () => json(200, { ...SETTINGS, can_email_customers: false }) },
@@ -118,6 +164,8 @@ describe("SettingsScreen", () => {
     renderDashboard(<SettingsScreen />, { role: "staff", routes });
     expect(await screen.findByLabelText("Lead time")).toBeDisabled();
     expect(screen.queryByRole("button", { name: "Save settings" })).not.toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "Remind customers" })).toBeDisabled();
+    expect(screen.queryByRole("button", { name: /^Preview/ })).not.toBeInTheDocument();
     expect(screen.getByText(/View only/)).toBeInTheDocument();
   });
 });

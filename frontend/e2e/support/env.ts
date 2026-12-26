@@ -28,11 +28,13 @@ export function pythonPath(): string {
 }
 
 /** Settings for the API and the worker. ENVIRONMENT=test is what allows the outbox and http://localhost. */
-export function backendEnv(jwtSecret: string): Record<string, string> {
+export function backendEnv(secret: string): Record<string, string> {
   return {
     ENVIRONMENT: "test",
     EMAIL_PROVIDER: "test",
-    JWT_SECRET: jwtSecret,
+    JWT_SECRET: secret,
+    UNSUBSCRIBE_SECRET: `unsubscribe-${secret}`,
+    API_PUBLIC_URL: API_URL,
     DATABASE_URL: APP_DATABASE_URL,
     MIGRATE_DATABASE_URL: OWNER_DATABASE_URL,
     REDIS_URL,

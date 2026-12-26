@@ -8,6 +8,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1"})
 
 DEV_JWT_SECRET = "dev-only-insecure-jwt-secret-change-me-0123456789"
+DEV_UNSUBSCRIBE_SECRET = "dev-only-insecure-unsubscribe-secret-0123456789"
 
 
 class Settings(BaseSettings):
@@ -19,6 +20,8 @@ class Settings(BaseSettings):
     environment: str = "development"
     # The web app; links in emails point here.
     app_base_url: str = "http://localhost:3000"
+    # This API as mail providers reach it: the one-click unsubscribe header points here.
+    api_public_url: str = "http://localhost:8000"
     # Browser origins allowed to call the API with credentials (the refresh cookie).
     # CORS_ORIGINS='["https://app.example.com"]' (a JSON list). Never "*": with
     # credentials that would let any site act as the logged-in user. None means
@@ -31,6 +34,10 @@ class Settings(BaseSettings):
     refresh_token_days: int = 30
     reset_token_minutes: int = 30
     verify_token_hours: int = 48
+
+    # Signs unsubscribe links. Apart from JWT_SECRET, because those links have no expiry:
+    # changing this breaks the unsubscribe link in every email already sent.
+    unsubscribe_secret: str = DEV_UNSUBSCRIBE_SECRET
 
     # Email: "console" prints messages (development); "resend" sends them;
     # "test" keeps them in Redis for the end-to-end tests to read, links included,
@@ -45,6 +52,13 @@ class Settings(BaseSettings):
             raise ValueError("JWT_SECRET must be set outside development")
         if len(self.jwt_secret.encode()) < 32:
             raise ValueError("JWT_SECRET must be at least 32 bytes")
+        if self.environment != "development" and self.unsubscribe_secret == DEV_UNSUBSCRIBE_SECRET:
+            raise ValueError("UNSUBSCRIBE_SECRET must be set outside development")
+        if len(self.unsubscribe_secret.encode()) < 32:
+            raise ValueError("UNSUBSCRIBE_SECRET must be at least 32 bytes")
+        self.api_public_url = self.api_public_url.rstrip("/")
+        if self.environment not in ("development", "test") and not self.api_public_url.startswith("https://"):
+            raise ValueError("API_PUBLIC_URL must be this API's public https:// address outside development")
         if self.email_provider not in ("console", "resend", "test"):
             raise ValueError("EMAIL_PROVIDER must be console or resend")
         if self.email_provider == "test" and self.environment != "test":

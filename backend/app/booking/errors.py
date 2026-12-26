@@ -59,6 +59,11 @@ class InvalidTransition(BookingError):
     status, code, message = 409, "invalid_transition", "the booking is not in a state that allows this"
 
 
+class FollowUpSent(BookingError):
+    status, code = 409, "follow_up_sent"
+    message = "the customer has already been emailed about this visit, so its outcome can no longer change"
+
+
 class InvalidLink(BookingError):
     status, code, message = 400, "invalid_link", "invalid or expired link"
 
@@ -81,6 +86,11 @@ class CancelCutoffBeyondHorizon(InvalidInput):
     """A cutoff longer than the horizon: every booking would be inside it from the moment it is made."""
     code = "cancel_cutoff_beyond_horizon"
     message = "cancel_cutoff_minutes cannot be longer than booking_horizon_days, or no booking could be cancelled online"
+
+
+class ReviewLinkRequired(InvalidInput):
+    code = "review_link_required"
+    message = "set a review link first, or switch review requests off before removing it"
 
 
 class CurrencyRequired(InvalidInput):

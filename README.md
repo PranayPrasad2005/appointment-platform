@@ -7,6 +7,7 @@ Done so far:
 - **Phase 2 (auth and email):** global accounts with tenant memberships; signup, login (with tenant selection), refresh rotation, logout, email verification, password recovery; Argon2id; rate limits; a Redis-queued email worker with Resend and console providers.
 - **Phase 3 (bookings):** booking engine, dashboard and public booking pages (`frontend/`), invitations and members.
 - **Phase 4a (events and booking emails):** outbox publisher, confirmation and cancellation emails, owner notices, daily cleanup.
+- **Phase 4b-1 (automation backend):** reminders, review requests, missed-visit emails and daily summaries, asked for through an internal API; one-click unsubscribe. n8n itself comes in 4b-2.
 
 ## Run locally
     docker compose up -d postgres redis
@@ -16,6 +17,7 @@ Done so far:
     uvicorn app.main:app --reload   # terminal 1
     python -m app.email.worker      # terminal 2: prints emails in development
     python -m app.publisher         # terminal 3: hands booking events to the worker
+    uvicorn app.internal_main:app --host 127.0.0.1 --port 8001   # terminal 4: for n8n only
 
 Step-by-step instructions for Windows, with expected output and common errors: `SETUP.md`. How it works and why: `UNDERSTANDING.md`.
 

@@ -26,4 +26,10 @@ BEGIN
   IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'maintenance') THEN
     CREATE ROLE maintenance NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
   END IF;
+  -- Owns the automation functions (migration 0015): which reminders, follow-ups and
+  -- summaries are due in every business, and whether a service credential is valid.
+  -- Reads ids, times, statuses and switches; never a name or an address.
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'automation') THEN
+    CREATE ROLE automation NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
+  END IF;
 END $$;

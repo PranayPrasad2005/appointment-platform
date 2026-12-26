@@ -1,0 +1,16 @@
+Subject: Your day at a glance
+
+Hello,
+
+$business_name, $day
+
+Bookings today: $bookings_today
+Not marked yet: $not_marked
+
+"Not marked yet" counts visits of the last 7 days that nobody has marked as completed or no-show.
+
+Open your dashboard:
+$dashboard_url
+
+You get this because you are an owner of $business_name. Switch it off in Settings:
+$settings_url

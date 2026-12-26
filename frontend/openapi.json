@@ -691,6 +691,78 @@
         ]
       }
     },
+    "/booking-settings/automations/{kind}/preview": {
+      "get": {
+        "tags": [
+          "booking setup"
+        ],
+        "summary": "Preview Automation",
+        "description": "An automatic email as customers (or owners) get it, about an invented visit. Sends nothing.",
+        "operationId": "preview_automation_booking_settings_automations__kind__preview_get",
+        "security": [
+          {
+            "HTTPBearer": []
+          }
+        ],
+        "parameters": [
+          {
+            "name": "kind",
+            "in": "path",
+            "required": true,
+            "schema": {
+              "enum": [
+                "reminder",
+                "review_request",
+                "no_show",
+                "daily_summary"
+              ],
+              "type": "string",
+              "title": "Kind"
+            }
+          },
+          {
+            "name": "review_link",
+            "in": "query",
+            "required": false,
+            "schema": {
+              "anyOf": [
+                {
+                  "type": "string"
+                },
+                {
+                  "type": "null"
+                }
+              ],
+              "description": "Preview with this link before saving it",
+              "title": "Review Link"
+            },
+            "description": "Preview with this link before saving it"
+          }
+        ],
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/EmailPreviewOut"
+                }
+              }
+            }
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/staff": {
       "get": {
         "tags": [
@@ -2080,7 +2152,7 @@
           "bookings"
         ],
         "summary": "Set Status",
-        "description": "Mark a booking completed or no_show, once it has started.",
+        "description": "Mark a booking completed or no_show, once it has started. Owners and managers can change one\ninto the other until the customer got the follow-up email (409 follow_up_sent).",
         "operationId": "set_status_bookings__booking_id__status_post",
         "security": [
           {
@@ -3001,6 +3073,96 @@
         ]
       }
     },
+    "/unsubscribe/check": {
+      "post": {
+        "tags": [
+          "unsubscribe"
+        ],
+        "summary": "Check",
+        "description": "Which business a link is about. Changes nothing.",
+        "operationId": "check_unsubscribe_check_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UnsubscribeIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnsubscribeOut"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_link: not a link from one of our emails"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
+    "/unsubscribe": {
+      "post": {
+        "tags": [
+          "unsubscribe"
+        ],
+        "summary": "Confirm",
+        "description": "Stop this business's review and no-show emails to this address. Safe to repeat.",
+        "operationId": "confirm_unsubscribe_post",
+        "requestBody": {
+          "content": {
+            "application/json": {
+              "schema": {
+                "$ref": "#/components/schemas/UnsubscribeIn"
+              }
+            }
+          },
+          "required": true
+        },
+        "responses": {
+          "200": {
+            "description": "Successful Response",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/UnsubscribeOut"
+                }
+              }
+            }
+          },
+          "400": {
+            "description": "invalid_link: not a link from one of our emails"
+          },
+          "422": {
+            "description": "Validation Error",
+            "content": {
+              "application/json": {
+                "schema": {
+                  "$ref": "#/components/schemas/HTTPValidationError"
+                }
+              }
+            }
+          }
+        }
+      }
+    },
     "/health": {
       "get": {
         "summary": "Health",
@@ -3414,6 +3576,24 @@
               }
             ],
             "title": "Cancel Reason"
+          },
+          "status_changed_at": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "date-time"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Status Changed At",
+            "description": "When it was last marked completed or no_show"
+          },
+          "follow_up_sent": {
+            "type": "boolean",
+            "title": "Follow Up Sent",
+            "description": "The customer was emailed about the outcome, so it can no longer change"
           }
         },
         "type": "object",
@@ -3443,7 +3623,9 @@
           "cancelled_at",
           "cancelled_by",
           "cancelled_by_user_id",
-          "cancel_reason"
+          "cancel_reason",
+          "status_changed_at",
+          "follow_up_sent"
         ],
         "title": "BookingOut"
       },
@@ -3517,6 +3699,38 @@
             "title": "Owner Booking Emails",
             "description": "Email owners about new and cancelled online bookings"
           },
+          "reminder_emails": {
+            "type": "boolean",
+            "title": "Reminder Emails",
+            "description": "Remind customers 24 hours before their visit"
+          },
+          "daily_summary_emails": {
+            "type": "boolean",
+            "title": "Daily Summary Emails",
+            "description": "Email owners the day's numbers at 08:00"
+          },
+          "review_request_emails": {
+            "type": "boolean",
+            "title": "Review Request Emails",
+            "description": "Ask for a review 2 hours after a visit is marked completed"
+          },
+          "no_show_emails": {
+            "type": "boolean",
+            "title": "No Show Emails",
+            "description": "Write to a customer the morning after a no-show"
+          },
+          "review_link": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Link",
+            "description": "Where review requests send customers"
+          },
           "can_email_customers": {
             "type": "boolean",
             "title": "Can Email Customers",
@@ -3533,6 +3747,11 @@
           "slot_interval_minutes",
           "public_booking_enabled",
           "owner_booking_emails",
+          "reminder_emails",
+          "daily_summary_emails",
+          "review_request_emails",
+          "no_show_emails",
+          "review_link",
           "can_email_customers"
         ],
         "title": "BookingSettingsOut"
@@ -3663,6 +3882,77 @@
             "title": "Owner Booking Emails",
             "examples": [
               true
+            ]
+          },
+          "reminder_emails": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Reminder Emails",
+            "examples": [
+              true
+            ]
+          },
+          "daily_summary_emails": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Daily Summary Emails",
+            "examples": [
+              true
+            ]
+          },
+          "review_request_emails": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Request Emails",
+            "description": "Needs a review_link (review_link_required)",
+            "examples": [
+              false
+            ]
+          },
+          "no_show_emails": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "No Show Emails",
+            "examples": [
+              false
+            ]
+          },
+          "review_link": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Link",
+            "examples": [
+              "https://g.page/r/your-business/review"
             ]
           }
         },
@@ -3972,6 +4262,37 @@
           "detail"
         ],
         "title": "DetailOut"
+      },
+      "EmailPreviewOut": {
+        "properties": {
+          "subject": {
+            "type": "string",
+            "title": "Subject"
+          },
+          "text": {
+            "type": "string",
+            "title": "Text"
+          },
+          "review_host": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Review Host",
+            "description": "Review requests: the website the review link really opens"
+          }
+        },
+        "type": "object",
+        "required": [
+          "subject",
+          "text",
+          "review_host"
+        ],
+        "title": "EmailPreviewOut"
       },
       "ExceptionIn": {
         "properties": {
@@ -5383,6 +5704,35 @@
           "role"
         ],
         "title": "TenantOut"
+      },
+      "UnsubscribeIn": {
+        "properties": {
+          "token": {
+            "type": "string",
+            "maxLength": 200,
+            "minLength": 20,
+            "title": "Token"
+          }
+        },
+        "additionalProperties": false,
+        "type": "object",
+        "required": [
+          "token"
+        ],
+        "title": "UnsubscribeIn"
+      },
+      "UnsubscribeOut": {
+        "properties": {
+          "business_name": {
+            "type": "string",
+            "title": "Business Name"
+          }
+        },
+        "type": "object",
+        "required": [
+          "business_name"
+        ],
+        "title": "UnsubscribeOut"
       },
       "ValidationError": {
         "properties": {

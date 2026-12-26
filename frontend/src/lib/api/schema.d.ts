@@ -319,6 +319,26 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/booking-settings/automations/{kind}/preview": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        /**
+         * Preview Automation
+         * @description An automatic email as customers (or owners) get it, about an invented visit. Sends nothing.
+         */
+        get: operations["preview_automation_booking_settings_automations__kind__preview_get"];
+        put?: never;
+        post?: never;
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/staff": {
         parameters: {
             query?: never;
@@ -599,7 +619,8 @@ export interface paths {
         put?: never;
         /**
          * Set Status
-         * @description Mark a booking completed or no_show, once it has started.
+         * @description Mark a booking completed or no_show, once it has started. Owners and managers can change one
+         *     into the other until the customer got the follow-up email (409 follow_up_sent).
          */
         post: operations["set_status_bookings__booking_id__status_post"];
         delete?: never;
@@ -931,6 +952,46 @@ export interface paths {
         patch?: never;
         trace?: never;
     };
+    "/unsubscribe/check": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Check
+         * @description Which business a link is about. Changes nothing.
+         */
+        post: operations["check_unsubscribe_check_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
+    "/unsubscribe": {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        get?: never;
+        put?: never;
+        /**
+         * Confirm
+         * @description Stop this business's review and no-show emails to this address. Safe to repeat.
+         */
+        post: operations["confirm_unsubscribe_post"];
+        delete?: never;
+        options?: never;
+        head?: never;
+        patch?: never;
+        trace?: never;
+    };
     "/health": {
         parameters: {
             query?: never;
@@ -1140,6 +1201,16 @@ export interface components {
             cancelled_by_user_id: string | null;
             /** Cancel Reason */
             cancel_reason: string | null;
+            /**
+             * Status Changed At
+             * @description When it was last marked completed or no_show
+             */
+            status_changed_at: string | null;
+            /**
+             * Follow Up Sent
+             * @description The customer was emailed about the outcome, so it can no longer change
+             */
+            follow_up_sent: boolean;
         };
         /** BookingPage */
         BookingPage: {
@@ -1169,6 +1240,31 @@ export interface components {
              * @description Email owners about new and cancelled online bookings
              */
             owner_booking_emails: boolean;
+            /**
+             * Reminder Emails
+             * @description Remind customers 24 hours before their visit
+             */
+            reminder_emails: boolean;
+            /**
+             * Daily Summary Emails
+             * @description Email owners the day's numbers at 08:00
+             */
+            daily_summary_emails: boolean;
+            /**
+             * Review Request Emails
+             * @description Ask for a review 2 hours after a visit is marked completed
+             */
+            review_request_emails: boolean;
+            /**
+             * No Show Emails
+             * @description Write to a customer the morning after a no-show
+             */
+            no_show_emails: boolean;
+            /**
+             * Review Link
+             * @description Where review requests send customers
+             */
+            review_link: string | null;
             /**
              * Can Email Customers
              * @description Read-only: an owner has confirmed their email address. Until then customers get no emails
@@ -1230,6 +1326,32 @@ export interface components {
              * @example true
              */
             owner_booking_emails?: boolean | null;
+            /**
+             * Reminder Emails
+             * @example true
+             */
+            reminder_emails?: boolean | null;
+            /**
+             * Daily Summary Emails
+             * @example true
+             */
+            daily_summary_emails?: boolean | null;
+            /**
+             * Review Request Emails
+             * @description Needs a review_link (review_link_required)
+             * @example false
+             */
+            review_request_emails?: boolean | null;
+            /**
+             * No Show Emails
+             * @example false
+             */
+            no_show_emails?: boolean | null;
+            /**
+             * Review Link
+             * @example https://g.page/r/your-business/review
+             */
+            review_link?: string | null;
         };
         /** BusinessIn */
         BusinessIn: {
@@ -1333,6 +1455,18 @@ export interface components {
         DetailOut: {
             /** Detail */
             detail: string;
+        };
+        /** EmailPreviewOut */
+        EmailPreviewOut: {
+            /** Subject */
+            subject: string;
+            /** Text */
+            text: string;
+            /**
+             * Review Host
+             * @description Review requests: the website the review link really opens
+             */
+            review_host: string | null;
         };
         /** ExceptionIn */
         ExceptionIn: {
@@ -1979,6 +2113,16 @@ export interface components {
             /** Role */
             role: string;
         };
+        /** UnsubscribeIn */
+        UnsubscribeIn: {
+            /** Token */
+            token: string;
+        };
+        /** UnsubscribeOut */
+        UnsubscribeOut: {
+            /** Business Name */
+            business_name: string;
+        };
         /** ValidationError */
         ValidationError: {
             /** Location */
@@ -2517,6 +2661,40 @@ export interface operations {
                 };
                 content: {
                     "application/json": components["schemas"]["BookingOptionsOut"];
+                };
+            };
+        };
+    };
+    preview_automation_booking_settings_automations__kind__preview_get: {
+        parameters: {
+            query?: {
+                /** @description Preview with this link before saving it */
+                review_link?: string | null;
+            };
+            header?: never;
+            path: {
+                kind: "reminder" | "review_request" | "no_show" | "daily_summary";
+            };
+            cookie?: never;
+        };
+        requestBody?: never;
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["EmailPreviewOut"];
+                };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
                 };
             };
         };
@@ -3916,6 +4094,86 @@ export interface operations {
                 content: {
                     "application/json": components["schemas"]["TenantOut"];
                 };
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    check_unsubscribe_check_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UnsubscribeIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UnsubscribeOut"];
+                };
+            };
+            /** @description invalid_link: not a link from one of our emails */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
+            };
+            /** @description Validation Error */
+            422: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["HTTPValidationError"];
+                };
+            };
+        };
+    };
+    confirm_unsubscribe_post: {
+        parameters: {
+            query?: never;
+            header?: never;
+            path?: never;
+            cookie?: never;
+        };
+        requestBody: {
+            content: {
+                "application/json": components["schemas"]["UnsubscribeIn"];
+            };
+        };
+        responses: {
+            /** @description Successful Response */
+            200: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content: {
+                    "application/json": components["schemas"]["UnsubscribeOut"];
+                };
+            };
+            /** @description invalid_link: not a link from one of our emails */
+            400: {
+                headers: {
+                    [name: string]: unknown;
+                };
+                content?: never;
             };
             /** @description Validation Error */
             422: {

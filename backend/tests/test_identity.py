@@ -201,6 +201,16 @@ NARROW_ROLES = {
             "cleanup_outbox_events",
         },
     ),
+    "automation": (  # migration 0015
+        "automation",
+        {
+            "automation_due_reminders",
+            "automation_due_review_requests",
+            "automation_due_no_shows",
+            "automation_due_summaries",
+            "automation_check_credential",
+        },
+    ),
 }
 
 
@@ -250,6 +260,17 @@ def test_publisher_and_cleanup_functions_follow_the_definer_rules(owner_engine, 
         ("maintenance", "DELETE FROM bookings"),
         ("maintenance", "DELETE FROM customers"),
         ("maintenance", "UPDATE outbox_deliveries SET status = 'pending'"),
+        ("automation", "SELECT name FROM tenants"),
+        ("automation", "SELECT review_link FROM tenants"),
+        ("automation", "SELECT contact_email FROM bookings"),
+        ("automation", "SELECT contact_name FROM bookings"),
+        ("automation", "SELECT customer_id FROM bookings"),
+        ("automation", "SELECT id FROM customers"),
+        ("automation", "SELECT id FROM users"),
+        ("automation", "SELECT mailbox_hash FROM email_unsubscribes"),
+        ("automation", "INSERT INTO automated_messages DEFAULT VALUES"),
+        ("automation", "UPDATE bookings SET status = 'completed'"),
+        ("automation", "UPDATE service_credentials SET revoked_at = NULL"),
     ],
 )
 def test_publisher_and_cleanup_roles_reach_nothing_else(owner_engine, role, sql):

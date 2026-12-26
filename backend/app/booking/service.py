@@ -34,6 +34,7 @@ from . import outbox
 from .availability import candidate_staff, find_slots, load_rules, load_service
 from .customers import CustomerInput, find_or_create
 from .errors import (
+    FollowUpSent,
     IdempotencyKeyReused,
     InvalidIdempotencyKey,
     InvalidInput,
@@ -126,6 +127,8 @@ class BookingView:
     cancelled_by: str | None
     cancelled_by_user_id: uuid.UUID | None
     cancel_reason: str | None
+    status_changed_at: datetime | None  # when it was last marked completed or no_show
+    follow_up_sent: bool  # a review request or no-show email may have gone out: the outcome is final
 
 
 @dataclass(frozen=True)
@@ -140,7 +143,9 @@ BOOKING_SELECT = """
            b.customer_id, c.name AS customer_name, c.phone AS customer_phone, c.email AS customer_email,
            b.contact_name, b.contact_email, b.email_customer, b.customer_note, b.start_at, b.end_at, b.blocks_until, b.status, b.source,
            b.price_minor, b.currency, b.created_by_user_id, b.created_at,
-           b.cancelled_at, b.cancelled_by, b.cancelled_by_user_id, b.cancel_reason
+           b.cancelled_at, b.cancelled_by, b.cancelled_by_user_id, b.cancel_reason, b.status_changed_at,
+           EXISTS (SELECT 1 FROM automated_messages m WHERE m.tenant_id = b.tenant_id AND m.booking_id = b.id
+                   AND m.kind IN ('review_request', 'no_show') AND m.attempted_at IS NOT NULL) AS follow_up_sent
     FROM bookings b
     JOIN services sv ON sv.tenant_id = b.tenant_id AND sv.id = b.service_id
     JOIN staff_members st ON st.tenant_id = b.tenant_id AND st.id = b.staff_id
@@ -458,18 +463,32 @@ def cancel_booking(
 
 
 def set_status(
-    s: Session, booking_id: uuid.UUID, status: str, *, now: datetime, restrict_staff_id: uuid.UUID | None = None
+    s: Session,
+    booking_id: uuid.UUID,
+    status: str,
+    *,
+    now: datetime,
+    restrict_staff_id: uuid.UUID | None = None,
+    may_switch: bool = False,
 ) -> BookingView:
-    """Mark a confirmed booking completed or no_show, once it has started, and write its outbox event."""
+    """Mark a confirmed booking completed or no_show, once it has started, and write its outbox event.
+
+    may_switch (owners and managers): also change one outcome into the other, until its follow-up
+    email was sent. The email worker holds the same row lock while it decides to send, so a switch
+    and a send take turns: either the email sees the new status, or the switch is refused.
+    """
     if status not in ("completed", "no_show"):
         raise InvalidInput("status must be completed or no_show")
     row = _lock(s, booking_id, restrict_staff_id)
-    if row.status != "confirmed":
+    if may_switch and {row.status, status} == {"completed", "no_show"}:
+        if get_booking(s, booking_id).follow_up_sent:
+            raise FollowUpSent
+    elif row.status != "confirmed":
         raise InvalidTransition("only a confirmed booking can change status")
     if now < row.start_at:
         raise InvalidTransition("the booking has not started yet")
     s.execute(
-        text("UPDATE bookings SET status = :st, updated_at = :now WHERE id = :id"),
+        text("UPDATE bookings SET status = :st, status_changed_at = :now, updated_at = :now WHERE id = :id"),
         {"st": status, "now": now, "id": booking_id},
     )
     booking = get_booking(s, booking_id)

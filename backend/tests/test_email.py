@@ -29,6 +29,7 @@ from sqlalchemy import text
 
 from app.db import tenant_session, user_session
 from app.queue import EMAIL_QUEUE, enqueue, redis_client
+from settings_helpers import SECRETS
 
 NOW = 1_800_000_000.0
 
@@ -207,7 +208,7 @@ def test_resend_network_failure_is_transient():
 
 def test_console_provider_refused_outside_development():
     with pytest.raises(ValueError, match="only in development"):
-        Settings(environment="production", jwt_secret="x" * 40, email_provider="console")
+        Settings(environment="production", email_provider="console", **SECRETS)
 
 
 def test_resend_needs_an_api_key():

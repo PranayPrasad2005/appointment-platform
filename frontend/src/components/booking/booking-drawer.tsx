@@ -8,7 +8,7 @@ import { ErrorState } from "@/components/ui/empty-state";
 import { LoadingBlock } from "@/components/ui/skeleton";
 import { ApiError, userMessage } from "@/lib/api/errors";
 import { useBooking } from "@/lib/api/hooks/bookings";
-import { SOURCE_LABELS, typedNameIfDifferent } from "@/lib/booking/rules";
+import { otherOutcome, SOURCE_LABELS, typedNameIfDifferent } from "@/lib/booking/rules";
 import { formatDate, formatDateTime, formatTime } from "@/lib/format/datetime";
 import { formatMoney } from "@/lib/format/money";
 import { useCan, useMe } from "@/lib/session/me";
@@ -92,6 +92,7 @@ export function BookingDrawer({ bookingId, timezone, onClose }: { bookingId: str
           </Row>
         )}
         {!data.email_customer && <Row label="Emails">Off for this booking</Row>}
+        {data.follow_up_sent && <Row label="Follow-up">Email sent, so the outcome is final</Row>}
         {data.customer_note && (
           <Row label="Note">
             <span className="whitespace-pre-line">{data.customer_note}</span>
@@ -113,7 +114,7 @@ export function BookingDrawer({ bookingId, timezone, onClose }: { bookingId: str
   }
 
   const actions =
-    data && (data.status === "confirmed") ? (
+    data && (data.status === "confirmed" || otherOutcome(data, can.manage)) ? (
       <>
         <StatusActions booking={data} timezone={timezone} now={now} />
         <CancelBooking booking={data} timezone={timezone} />

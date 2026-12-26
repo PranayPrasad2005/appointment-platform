@@ -46,6 +46,11 @@ export const SETTINGS = {
   slot_interval_minutes: 15,
   public_booking_enabled: true,
   owner_booking_emails: true,
+  reminder_emails: true,
+  daily_summary_emails: true,
+  review_request_emails: false,
+  no_show_emails: false,
+  review_link: null,
   can_email_customers: true,
 };
 

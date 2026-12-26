@@ -48,6 +48,14 @@ export function readBooking(slug: string, token: string): Promise<PublicBooking>
   return unwrap(publicApi.POST("/public/{slug}/bookings/manage", { params: { path: { slug } }, body: { token } }));
 }
 
+export function checkUnsubscribe(token: string) {
+  return unwrap(publicApi.POST("/unsubscribe/check", { body: { token } }));
+}
+
+export function confirmUnsubscribe(token: string) {
+  return unwrap(publicApi.POST("/unsubscribe", { body: { token } }));
+}
+
 export function cancelBooking(slug: string, token: string, reason: string): Promise<PublicBooking> {
   return unwrap(
     publicApi.POST("/public/{slug}/bookings/cancel", {

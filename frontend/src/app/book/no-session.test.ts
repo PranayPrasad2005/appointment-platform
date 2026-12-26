@@ -28,6 +28,8 @@ describe("public booking pages", () => {
     ["not found", () => import("./[slug]/not-found")],
     ["manage page", () => import("./[slug]/manage/page")],
     ["manage booking", () => import("./[slug]/manage/manage-booking")],
+    ["unsubscribe layout", () => import("../unsubscribe/layout")],
+    ["unsubscribe page", () => import("../unsubscribe/page")],
   ])("%s loads without any session code", async (_name, load) => {
     await expect(load()).resolves.toBeDefined();
   });

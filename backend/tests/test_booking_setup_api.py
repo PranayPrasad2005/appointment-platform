@@ -45,6 +45,11 @@ def test_settings_defaults_and_update(api, owner):
         "slot_interval_minutes": 15,
         "public_booking_enabled": True,
         "owner_booking_emails": True,
+        "reminder_emails": True,
+        "daily_summary_emails": True,
+        "review_request_emails": False,
+        "no_show_emails": False,
+        "review_link": None,
         "can_email_customers": False,  # this owner has not confirmed their address
     }
     r = api.patch(

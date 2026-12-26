@@ -1,4 +1,5 @@
 """Email: templates, providers (console, Resend) and the queue worker."""
+import dataclasses
 import json
 import logging
 import threading
@@ -157,6 +158,19 @@ def test_resend_request_shape_and_returned_id():
         "html": "<p>html</p>",
         "text": "text",
     }
+
+
+def test_resend_gets_extra_mail_headers():
+    """One-click unsubscribing depends on these reaching the email."""
+    bodies = []
+
+    def handler(request):
+        bodies.append(json.loads(request.content))
+        return httpx2.Response(200, json={"id": "x"})
+
+    headers = {"List-Unsubscribe": "<https://api.example.com/u>", "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"}
+    resend_with(handler).send(dataclasses.replace(MESSAGE, headers=headers))
+    assert bodies[0]["headers"] == headers
 
 
 @pytest.mark.parametrize(

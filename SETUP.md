@@ -1,4 +1,4 @@
-# Setup on your own machine (Phases 1, 2, 3a, 3b steps 1 to 6, and 4a)
+# Setup on your own machine (Phases 1, 2, 3a, 3b steps 1 to 6, 4a and 4b-1)
 
 Goal: run PostgreSQL and Redis in Docker, run the API and the email worker on your computer, try signup, login and password reset, set up a business and take a booking through the public booking API, run the Hourloom web app and set the business up in its dashboard, and run the tests.
 
@@ -27,12 +27,14 @@ docker compose up -d postgres redis
 docker compose ps
 ```
 Both should show `running`; postgres should say `healthy` after a few seconds.
-The first start creates the database `platform`, the `owner` user, and three restricted roles from `infra/postgres/roles.sql`:
+The first start creates the database `platform`, the `owner` user, and the restricted roles from `infra/postgres/roles.sql`:
 - `app_user`: the API logs in as it;
 - `auth_lookup`: owns the pre-login functions;
-- `public_lookup`: owns the public booking page's slug lookup (Phase 3a).
+- `public_lookup`: owns the public booking page's slug lookup (Phase 3a);
+- `outbox_relay` and `maintenance`: own the publisher's and the cleanup's functions (Phase 4a);
+- `automation`: owns the functions behind the automatic emails (Phase 4b-1).
 
-Nobody can log in as `auth_lookup` or `public_lookup`.
+Nobody can log in as any of them except `app_user`.
 
 `roles.sql` runs only when the database volume is first created. If your database is older than the newest role, step 5 tells you how to add it.
 
@@ -49,13 +51,13 @@ If activation is blocked, run `Set-ExecutionPolicy -Scope CurrentUser RemoteSign
 
 ## 5. Create the tables
 
-**Database created before Phase 4a? Update the roles first.** Migration 0011 needs the role `public_lookup` and migration 0014 the roles `outbox_relay` and `maintenance`, and `roles.sql` only ran when your database volume was first created. Run it again against your local `platform` database, from the project folder (not `backend`). It only creates roles that are missing, so it is safe to repeat:
+**Database created before Phase 4b-1? Update the roles first.** Migration 0011 needs the role `public_lookup`, migration 0014 the roles `outbox_relay` and `maintenance`, and migration 0015 the role `automation`, and `roles.sql` only ran when your database volume was first created. Run it again against your local `platform` database, from the project folder (not `backend`). It only creates roles that are missing, so it is safe to repeat:
 ```
 cd C:\Projects\appointment-platform
 Get-Content infra\postgres\roles.sql | docker compose exec -T postgres psql -U owner -d platform -v ON_ERROR_STOP=1
-docker compose exec -T postgres psql -U owner -d platform -tAc "SELECT rolname FROM pg_roles WHERE rolname IN ('app_user', 'auth_lookup', 'public_lookup', 'outbox_relay', 'maintenance') ORDER BY 1"
+docker compose exec -T postgres psql -U owner -d platform -tAc "SELECT rolname FROM pg_roles WHERE rolname IN ('app_user', 'auth_lookup', 'public_lookup', 'outbox_relay', 'maintenance', 'automation') ORDER BY 1"
 ```
-Expected output: `DO` from the first command, then five lines from the second: `app_user`, `auth_lookup`, `maintenance`, `outbox_relay`, `public_lookup`. (Roles belong to the whole PostgreSQL server, not one database, so if you have already run the tests, they may exist already. That is fine.)
+Expected output: `DO` from the first command, then six lines from the second: `app_user`, `auth_lookup`, `automation`, `maintenance`, `outbox_relay`, `public_lookup`. (Roles belong to the whole PostgreSQL server, not one database, so if you have already run the tests, they may exist already. That is fine.)
 
 Migration 0009 makes `customers.phone` required. Check that no existing customer lacks one (a fresh database has no customers at all):
 ```
@@ -69,7 +71,7 @@ cd backend
 alembic upgrade head
 alembic current
 ```
-`alembic upgrade head` prints one `Running upgrade` line for each migration it applies (on a Phase 2 database: `0006 -> 0007` up to `0013 -> 0014`; if you followed the earlier steps, just `0013 -> 0014`). `alembic current` should print `0014 (head)`. The migrations, in order:
+`alembic upgrade head` prints one `Running upgrade` line for each migration it applies (on a Phase 2 database: `0006 -> 0007` up to `0014 -> 0015`; if you followed the earlier steps, just `0014 -> 0015`). `alembic current` should print `0015 (head)`. The migrations, in order:
 
 | Migration | What it adds |
 | --- | --- |
@@ -87,6 +89,7 @@ alembic current
 | 0012 | Lowers the maximum `cancel_cutoff_minutes` from 43200 (30 days) to 10080 (7 days) |
 | 0013 | `invitations`, `auth_find_invitation` and `auth_consume_invitation` (owned by `auth_lookup`), and the `member.*` outbox events |
 | 0014 | `outbox_deliveries`, the publisher's functions (owned by `outbox_relay`) and the cleanup's (owned by `maintenance`), booking email settings |
+| 0015 | Automatic emails: their settings, `automated_messages`, `email_unsubscribes`, `service_credentials`, `bookings.status_changed_at`, and the functions owned by `automation` |
 
 To look inside: `docker compose exec postgres psql -U owner -d platform -c "\dt"`.
 
@@ -211,7 +214,7 @@ The tests create their own throwaway database (`platform_test`), so they need th
 $env:TEST_OWNER_URL="postgresql+psycopg://owner:owner_password@localhost:5432/platform_test"
 pytest -q
 ```
-Expected: `788 passed` (about a minute and a half). Lint: `ruff check .`, expected `All checks passed!`. Both tools come from `requirements-dev.txt` (step 4).
+Expected: `926 passed` (about a minute and a half). Lint: `ruff check .`, expected `All checks passed!`. Both tools come from `requirements-dev.txt` (step 4).
 
 ## 9b. Run the web app (Phase 3b)
 The Hourloom web app lives in `frontend/` (Next.js, TypeScript). It talks to the API from step 6, which must be running, and it shows the emails from step 7's worker as links you can open.
@@ -395,7 +398,7 @@ $b = Invoke-WebRequest -Method Post -Uri "$api/bookings" -Headers $auth -Content
 21. Device toolbar (Ctrl+Shift+M), a phone about 390px wide, as the owner. Calendar day view shows one column with a **Team member** switcher above it; switching changes the column and `staff=` in the address. The drawer rises from the bottom.
 22. Leave Today open in one tab, make a booking in another tab (or with PowerShell step 5). Expected: within 60 seconds, or as soon as you switch back to the tab, the new booking appears without reloading.
 
-**Checks** in `frontend`: `npm run lint`, `npm run typecheck`, `npm test` (expected `Tests  360 passed`), `npm run build`, and `npm run api:types` followed by `git status` (no change). In `backend`: `pytest -q` (expected `788 passed`) and `ruff check .`.
+**Checks** in `frontend`: `npm run lint`, `npm run typecheck`, `npm test` (expected `Tests  372 passed`), `npm run build`, and `npm run api:types` followed by `git status` (no change). In `backend`: `pytest -q` (expected `926 passed`) and `ruff check .`.
 
 ## 9e. Public booking pages (Phase 3b step 3)
 Customers now book at `http://localhost:3000/book/<your-slug>` and manage their booking from the link they get. Start the API (step 6) and the web app (9b); the email worker and the publisher are needed only for the emails (9i). **No migration** is needed: `GET /public/{slug}` gained two read-only fields (`country_code`, `calling_code`). After pulling, run `npm ci` in `frontend` once, and add `NEXT_PUBLIC_APP_URL=http://localhost:3000` to `frontend\.env.local` (see `.env.example`).
@@ -446,10 +449,10 @@ npm run dev -- -H 0.0.0.0
 5. Share the link to yourself on WhatsApp from the phone to see the preview. (WhatsApp's servers cannot reach your PC, so a preview with title and description only appears once the app is deployed on a public address; locally you see a plain link.)
 6. **Afterwards:** Ctrl+C in both terminals, and set `.env.local` back to `http://localhost:8000` and `http://localhost:3000`. The `$env:` values disappear when you close the terminals.
 
-**Checks** in `frontend`: `npm run lint`, `npm run typecheck`, `npm test` (expected `Tests  360 passed`), `npm run build` (lists `/book/[slug]` and `/book/[slug]/manage`), and `npm run api:types` followed by `git status` (no change). In `backend`: `pytest -q` (expected `788 passed`) and `ruff check .`.
+**Checks** in `frontend`: `npm run lint`, `npm run typecheck`, `npm test` (expected `Tests  372 passed`), `npm run build` (lists `/book/[slug]` and `/book/[slug]/manage`), and `npm run api:types` followed by `git status` (no change). In `backend`: `pytest -q` (expected `926 passed`) and `ruff check .`.
 
 ## 9f. End-to-end tests (Phase 3b step 4)
-Eight journeys, and tests of forms before JavaScript has loaded, in a real browser (Chromium) against the real stack: a migrated database, the API, the email worker, the publisher and the production build of the web app. One command prepares and starts all of it, and stops it at the end.
+Nine journeys, and tests of forms before JavaScript has loaded, in a real browser (Chromium) against the real stack: a migrated database, the API, the email worker, the publisher and the production build of the web app. One command prepares and starts all of it, and stops it at the end.
 
 You need Docker Desktop running and the venv from step 4. The tests use their own ports (3100 and 8100), database (`platform_e2e`) and Redis database (14), so your development data is safe and `npm run dev` can stay open.
 
@@ -473,8 +476,8 @@ database platform_e2e recreated and migrated, Redis database emptied
 > Build the web app
 ...
 > End-to-end tests
-Running 14 tests using 1 worker
-  14 passed
+Running 15 tests using 1 worker
+  15 passed
 ```
 Lines starting with `[api]`, `[worker]`, `[publisher]` or `[web]` are the servers' own output.
 
@@ -532,7 +535,7 @@ You need `you@example.com` from 9c, with Asha and Ben on the team. Use a normal 
 
 **Limits:** 20 invitation emails a day per business (resends count), 3 resends a day per invitation, 5 a day to one address across all businesses.
 
-**Checks** in `frontend`: `npm run lint`, `npm run typecheck`, `npm test` (expected `Tests  360 passed`), `npm run build`, `npm run e2e` (expected `14 passed`), and `npm run api:types` followed by `git status` (no change). In `backend`: `pytest -q` (expected `788 passed`) and `ruff check .`.
+**Checks** in `frontend`: `npm run lint`, `npm run typecheck`, `npm test` (expected `Tests  372 passed`), `npm run build`, `npm run e2e` (expected `15 passed`), and `npm run api:types` followed by `git status` (no change). In `backend`: `pytest -q` (expected `926 passed`) and `ruff check .`.
 
 ## 9h. A new business with an existing account (Phase 3b step 6)
 There is no migration. Restart the API and the worker, and run `npm run dev` as before. You need `you@example.com` and `ben@example.com` from 9g.
@@ -603,6 +606,226 @@ docker compose exec -T postgres psql -U owner -d platform -c "UPDATE outbox_deli
 
 **Checks:** the same as in 9g.
 
+## 9j. Automatic emails (Phase 4b-1)
+Reminders, review requests, missed-visit emails and the owners' daily summary. In Phase 4b-2, n8n asks for them; until then you do, with PowerShell calls in its place.
+
+**First, bring an existing local database up to date.** Stop the API, the worker and the publisher (Ctrl+C), and open a terminal in the project folder.
+
+1. The new role `automation`. This only adds roles that are missing:
+```
+Get-Content infra\postgres\roles.sql | docker compose exec -T postgres psql -U owner -d platform -v ON_ERROR_STOP=1
+docker compose exec -T postgres psql -U owner -d platform -tAc "SELECT rolname FROM pg_roles WHERE rolname = 'automation'"
+```
+Expected: `DO`, then `automation`.
+
+2. Two new settings. `UNSUBSCRIBE_SECRET` signs the unsubscribe links; `API_PUBLIC_URL` is the API's own address, which mail providers call. This generates a secret and writes both to `backend\.env`, which Git ignores:
+```
+cd backend
+.venv\Scripts\Activate.ps1
+$secret = python -c "import secrets; print(secrets.token_urlsafe(48))"
+Add-Content -Encoding ascii .env "`r`nUNSUBSCRIBE_SECRET=$secret`r`nAPI_PUBLIC_URL=http://localhost:8000"
+```
+Expected: no output. In development both have defaults, so this is practice for a real server, where the app refuses to start without them (step 11). If you run everything in Docker (step 10), put the same two lines in the `.env` of the project folder instead. Keep the secret: with a new one, the unsubscribe links in emails already sent stop working.
+
+3. The migration:
+```
+alembic upgrade head
+```
+Expected: `Running upgrade 0014 -> 0015`.
+
+4. Start the API (6), the worker (7), the publisher (7b) and the web app (9b) again, each in its own terminal, and the internal API in one more:
+```
+cd backend
+.venv\Scripts\Activate.ps1
+uvicorn app.internal_main:app --host 127.0.0.1 --port 8001
+```
+Expected: `Uvicorn running on http://127.0.0.1:8001`. It has no `/docs` page, on purpose.
+
+**The service credential.** In the terminal from step 1 (in `backend`, venv active):
+```
+$token = python -m app.automation.credential create
+$n8n = @{ Authorization = "Bearer $token" }
+```
+Expected: one line, `This token is given only once. Store it now.` The token itself goes straight into the variable and is not shown; only its hash is in the database. Closed the terminal? Make a new one: `$token = python -m app.automation.credential rotate --overlap-hours 0`, then the second line again.
+
+**Prepare the calls.** In the same terminal. This needs the business from 8b, with its owner's address confirmed:
+```
+$api = "http://localhost:8000"
+$internal = "http://127.0.0.1:8001/internal/automation"
+$login = @{ email = "you@example.com"; password = "a long password" } | ConvertTo-Json
+$session = Invoke-RestMethod -Method Post -Uri "$api/auth/login" -ContentType "application/json" -Body $login
+$auth = @{ Authorization = "Bearer $($session.access_token)" }
+$tenant = (Invoke-RestMethod -Uri "$api/auth/me" -Headers $auth).tenant
+$svc = (Invoke-RestMethod -Uri "$api/services" -Headers $auth)[0]
+
+function Get-Due($kind) { (Invoke-RestMethod -Uri "$internal/due/$kind" -Headers $n8n).items | Where-Object { $_.tenant_id -eq $tenant.id } }
+function Send-Message($item) { Invoke-RestMethod -Method Post -Uri "$internal/messages" -Headers $n8n -ContentType "application/json" -Body ($item | ConvertTo-Json) }
+function ConvertTo-Item($kind, $visit) { @{ kind = $kind; tenant_id = $tenant.id; booking_id = $visit.id } }
+function Invoke-Sql($sql) { docker compose exec -T postgres psql -U owner -d platform -c $sql }
+function New-Visit($name, $phone, $email) {
+    $day = (Get-Date).AddDays(3).ToString("yyyy-MM-dd")
+    $slot = (Invoke-RestMethod -Uri "$api/availability?service_id=$($svc.id)&from=$day" -Headers $auth).slots[0]
+    $body = @{ service_id = $svc.id; start_at = $slot.start_at; customer = @{ name = $name; phone = $phone; email = $email } } | ConvertTo-Json
+    $key = $auth + @{ "Idempotency-Key" = [guid]::NewGuid().ToString() }
+    Invoke-RestMethod -Method Post -Uri "$api/bookings" -Headers $key -ContentType "application/json" -Body $body
+}
+function Set-Visit($visit, $start) {
+    Invoke-Sql "UPDATE bookings SET start_at = now() + interval '$start', end_at = now() + interval '$start' + interval '30 minutes', blocks_until = now() + interval '$start' + interval '30 minutes', created_at = now() - interval '9 days' WHERE id = '$($visit.id)'"
+}
+function Set-Status($visit, $status) { Invoke-RestMethod -Method Post -Uri "$api/bookings/$($visit.id)/status" -Headers $auth -ContentType "application/json" -Body (@{ status = $status } | ConvertTo-Json) | Select-Object status, follow_up_sent }
+function Set-LocalHour($hour) {
+    $shift = $hour - (Get-Date).ToUniversalTime().Hour
+    if ($shift -lt -12) { $shift += 24 } elseif ($shift -gt 12) { $shift -= 24 }
+    $zone = if ($shift -gt 0) { "Etc/GMT-$shift" } elseif ($shift -lt 0) { "Etc/GMT+$(-$shift)" } else { "Etc/UTC" }
+    Invoke-Sql "UPDATE tenants SET timezone = '$zone' WHERE id = '$($tenant.id)'"
+}
+```
+Nobody wants to wait until tomorrow for a reminder, so three of these cheat, and only ever in your local database: `Set-Visit` moves a booking in time, `Invoke-Sql` changes a row, and `Set-LocalHour` gives the business a timezone where it is that hour now (some rules depend on the time of day). A `401` later means your login is over 15 minutes old: run the `$session` and `$auth` lines again.
+
+Make it 10 in the morning for the business:
+```
+Set-LocalHour 10
+```
+Expected: `UPDATE 1`, here and after every `Set-...` below that changes the database.
+
+*A reminder*
+```
+$a = New-Visit "Priya" "+919812345601" "priya@example.com"
+Set-Visit $a "23 hours"
+Get-Due reminder
+$first = Get-Due reminder | Select-Object -First 1 | ForEach-Object { Send-Message $_ }
+$first
+Send-Message (ConvertTo-Item reminder $a)
+Get-Due reminder
+```
+Expected: one item with only `kind`, `tenant_id`, `booking_id` and an empty `local_date`; then `status : accepted` with a `message_id`; then the same answer again, with the same `message_id`; then nothing, because it is no longer due. The worker's terminal shows **one** "Reminder: your booking is coming up" to `priya@example.com`. (Every `New-Visit` also sends an ordinary confirmation, sometimes `not sent: the booking has already started`; ignore those.)
+
+*Reminders that are refused*
+```
+$b = New-Visit "Ravi" "+919812345602" "ravi@example.com"
+Set-Visit $b "1 hour"
+Send-Message (ConvertTo-Item reminder $b)
+$c = New-Visit "Meena" "+919812345603" "meena@example.com"
+Invoke-Sql "UPDATE bookings SET start_at = now() + interval '20 hours', end_at = now() + interval '21 hours', blocks_until = now() + interval '21 hours' WHERE id = '$($c.id)'"
+Send-Message (ConvertTo-Item reminder $c)
+```
+Expected: `refused` with `too_late` (less than 2 hours before), then `refused` with `booked_too_late` (booked less than 24 hours ahead). A refusal is a normal answer, not an error.
+
+*A review request*
+```
+$on = @{ review_request_emails = $true; review_link = "https://g.page/r/example/review"; no_show_emails = $true } | ConvertTo-Json
+Invoke-RestMethod -Method Patch -Uri "$api/booking-settings" -Headers $auth -ContentType "application/json" -Body $on | Select-Object review_request_emails, review_link, no_show_emails
+Invoke-Sql "UPDATE tenants SET review_requests_since = now() - interval '9 days', no_show_emails_since = now() - interval '9 days' WHERE id = '$($tenant.id)'"
+$d = New-Visit "Priya" "+919812345601" "priya@example.com"
+Set-Visit $d "-5 hours"
+Set-Status $d completed
+Send-Message (ConvertTo-Item review_request $d)
+Invoke-Sql "UPDATE bookings SET status_changed_at = now() - interval '3 hours' WHERE id = '$($d.id)'"
+Get-Due review_request | ForEach-Object { Send-Message $_ }
+```
+Expected: the settings; `completed` with `follow_up_sent : False`; `refused` with `too_early` (it waits 2 hours after the mark); then, with the mark 3 hours old, `accepted`. The worker shows "How was your visit?" with the review link, an unsubscribe link, and above the text two `List-Unsubscribe` lines, the headers behind the unsubscribe button of mail apps. (Follow-ups are sent only for visits marked after the switch was turned on, which is why the SQL moves that moment too.)
+
+The outcome is now final, and the same customer is not asked again:
+```
+try { Set-Status $d no_show } catch { $_.ErrorDetails.Message }
+$e = New-Visit "Priya" "+919812345601" "priya@example.com"
+Set-Visit $e "-7 hours"
+Set-Status $e completed
+Invoke-Sql "UPDATE bookings SET status_changed_at = now() - interval '3 hours' WHERE id = '$($e.id)'"
+Send-Message (ConvertTo-Item review_request $e)
+```
+Expected: an error with `"code":"follow_up_sent"` (wait a second and repeat if the worker had not sent it yet), and `refused` with `asked_recently`.
+
+*A missed visit*
+```
+$f = New-Visit "Sunil" "+919812345604" "sunil@example.com"
+Set-Visit $f "-26 hours"
+Set-Status $f no_show
+Invoke-Sql "UPDATE bookings SET status_changed_at = now() - interval '1 day' WHERE id = '$($f.id)'"
+Set-LocalHour 22
+Send-Message (ConvertTo-Item no_show $f)
+Set-LocalHour 10
+Send-Message (ConvertTo-Item no_show $f)
+```
+Expected: `quiet_hours` at 10 in the evening, `accepted` in the morning. The worker shows "We missed you".
+
+*A customer who has booked again*
+```
+$g = New-Visit "Meena" "+919812345603" "meena@example.com"
+Set-Visit $g "-28 hours"
+Set-Status $g no_show
+Invoke-Sql "UPDATE bookings SET status_changed_at = now() - interval '1 day' WHERE id = '$($g.id)'"
+Send-Message (ConvertTo-Item no_show $g)
+```
+Expected: `already_rebooked`: Meena still has the visit in 20 hours.
+
+*Unsubscribing*
+
+Open the unsubscribe link from "We missed you" in the browser. Expected: "Unsubscribe from My Salon?". Press **Unsubscribe**. Expected: "You are unsubscribed". Then:
+```
+$h = New-Visit "Sunil" "+919812345604" "sunil@example.com"
+Set-Visit $h "-30 hours"
+Set-Status $h no_show
+Invoke-Sql "UPDATE bookings SET status_changed_at = now() - interval '1 day' WHERE id = '$($h.id)'"
+Send-Message (ConvertTo-Item no_show $h)
+$i = New-Visit "Sunil" "+919812345604" "sunil@example.com"
+Set-Visit $i "22 hours"
+Send-Message (ConvertTo-Item reminder $i)
+```
+Expected: the missed-visit email is `refused` with `unsubscribed`; the reminder is `accepted`, because it is about a booking they made.
+
+What a mail app's own button does, with the address between `<` and `>` in the `List-Unsubscribe` line of "How was your visit?":
+```
+$oneClick = "PASTE-THE-ADDRESS"
+(Invoke-WebRequest -UseBasicParsing -Method Post -Uri $oneClick -Body "List-Unsubscribe=One-Click").StatusCode
+```
+Expected: `200`, every time you repeat it. The API's terminal shows `/unsubscribe/one-click?t=[hidden]`: the token stays out of the log.
+
+*The daily summary*
+```
+$day = Get-Due daily_summary
+$day
+Send-Message $day
+Send-Message $day
+```
+Expected: one item with a `local_date` instead of a `booking_id`; the same `accepted` answer twice; and one "Your day at a glance" to you, with two numbers and links to the dashboard, and no names.
+
+*Who may call*
+```
+try { Invoke-RestMethod -Uri "$internal/due/reminder" } catch { $_.ErrorDetails.Message }
+try { Invoke-RestMethod -Uri "$internal/due/reminder" -Headers $auth } catch { $_.ErrorDetails.Message }
+try { Send-Message @{ kind = "reminder"; tenant_id = [guid]::NewGuid(); booking_id = $a.id } } catch { $_.ErrorDetails.Message }
+try { Invoke-RestMethod -Uri "$api/internal/automation/due/reminder" -Headers $n8n } catch { $_.ErrorDetails.Message }
+```
+Expected: `invalid service credential` twice (your login does not open this door); `no such business or booking` for a real booking with the wrong business; `Not Found` from the public API, which does not have these addresses at all.
+
+*A new credential, without a gap*
+```
+$token = python -m app.automation.credential rotate
+python -m app.automation.credential list
+$n8n = @{ Authorization = "Bearer $token" }
+Get-Due reminder
+```
+Expected: two credentials, the old one with an expiry 24 hours from now, and no error from the last call. `python -m app.automation.credential revoke all` stops every one at once.
+
+*In the dashboard* (sign in as the owner)
+1. **Settings** > **Automatic emails**: four switches, each with **Preview**. Preview "Ask for a review". Expected: the email with an example visit, and "The review link opens g.page".
+2. Put `https://google.com@evil.example/` in **Review link** and save. Expected: refused, because that address opens evil.example.
+3. **Bookings**, open one of Priya's visits with "Follow-up: Email sent". Expected: no button to change it. Mark another past visit as completed. Expected: **Change to no-show** appears.
+
+**Afterwards**, give the business its timezone back:
+```
+Invoke-RestMethod -Method Patch -Uri "$api/booking-settings" -Headers $auth -ContentType "application/json" -Body '{"timezone": "Asia/Kolkata"}' | Select-Object timezone
+```
+
+**What was asked for, and why was it refused?**
+```
+Invoke-Sql "SELECT created_at, kind, status, reason, attempted_at, dropped_at FROM automated_messages ORDER BY created_at DESC LIMIT 20"
+```
+Refusals that may still change (`too_early`, `quiet_hours`, a switch that is off) are not stored. `dropped_at` means accepted, but no longer right when the worker came to it; `notification_log` (9i) has the reason.
+
+**Checks:** the same as in 9g.
+
 ## 10. Run everything in Docker instead
 ```
 Copy-Item .env.example .env
@@ -610,13 +833,15 @@ docker compose up -d --build
 docker compose run --rm api alembic upgrade head
 docker compose logs -f email-worker outbox-publisher
 ```
-This runs the API on port 8000, the email worker and the outbox publisher in containers. Emails appear in the `email-worker` logs.
+This runs the API on port 8000, the email worker, the outbox publisher and the internal API in containers. The internal API has no port on your computer (see "Keeping the internal API internal"). Its credential: `$token = docker compose run --rm -T api python -m app.automation.credential create`. Emails appear in the `email-worker` logs.
 
 ## 11. Sending real email (staging and production)
 In `.env` (or the server's environment):
 ```
 ENVIRONMENT=production
 JWT_SECRET=<python -c "import secrets; print(secrets.token_urlsafe(48))">
+UNSUBSCRIBE_SECRET=<another one, made the same way>
+API_PUBLIC_URL=https://api.yourdomain.com
 EMAIL_PROVIDER=resend
 RESEND_API_KEY=re_...
 EMAIL_FROM=Your Business <no-reply@mail.yourdomain.com>
@@ -625,7 +850,7 @@ CORS_ORIGINS=["https://app.yourdomain.com"]
 ```
 `CORS_ORIGINS` lists the web app's exact origin (scheme, host and port; no path, no trailing slash). Without it, browsers block the web app's calls to the API. `*` is refused at startup.
 
-Verify the sending domain in Resend first (SPF and DKIM records); until then Resend refuses with a 403, and the worker dead-letters the email. The app refuses to start outside development with the default `JWT_SECRET`, with `EMAIL_PROVIDER=console`, or with `resend` and no key.
+Verify the sending domain in Resend first (SPF and DKIM records); until then Resend refuses with a 403, and the worker dead-letters the email. The app refuses to start outside development with the default `JWT_SECRET` or `UNSUBSCRIBE_SECRET`, with an `API_PUBLIC_URL` that is not https, with `EMAIL_PROVIDER=console`, or with `resend` and no key.
 
 **Keep click tracking off in Resend** (Domains > your domain > the **Configuration** tab > tracking metrics; it is off by default, leave it so). With it on, Resend rewrites every link in our HTML emails to point to a tracking address and forwards the click. Verify, reset, invitation and manage links carry a secret token after the `#`, which browsers never send to any server. A rewritten link contains the whole original address, token included, so the tokens would sit in the tracking service's links and logs, and anyone with access to those could reset a password or cancel a booking. Check it by sending yourself a password reset: hover over the link, and it must start with your own `APP_BASE_URL`. Leave open tracking off too; it adds a tracking image we do not need.
 
@@ -640,6 +865,52 @@ Why: `X-Forwarded-For` is an ordinary request header, and anyone can send one. u
 
 Check: `GET /health/ready` returns `"rate_limiting": "ok"`. It returns `"degraded"` when Redis is unreachable. Logins then still work, but nothing is rate limited, so treat it as an alert.
 
+## Keeping the internal API internal (production)
+The internal API (port 8001) can ask for emails in every business, so only n8n may reach it. Three locks, from the outside in:
+1. **No way in from the internet.** In `docker-compose.yml`, `internal-api` has no `ports`, so only containers on the same private network can connect, as `http://internal-api:8001`. Never add `ports` to it. Without Docker, start it with `--host 127.0.0.1`, never `0.0.0.0`.
+2. **The proxy does not know it.** Caddy forwards only to `api:8000`, which does not contain these addresses.
+3. **The service credential.** Rotate it when someone who knew it leaves (step 9j).
+
+A `Caddyfile` for the public API:
+```
+{
+	# Caddy's own log (errors, for example "the API is down") names addresses too.
+	log default {
+		format filter {
+			request>uri query {
+				replace t hidden
+			}
+		}
+	}
+}
+
+https://api.yourdomain.com {
+	log {
+		output file /var/log/caddy/api.log
+		format filter {
+			request>uri query {
+				replace t hidden
+			}
+		}
+	}
+
+	@internal path /internal /internal/*
+	respond @internal 404
+
+	reverse_proxy api:8000
+}
+```
+The `/internal` rule is a spare: the public API answers 404 there anyway. The two `format filter` blocks keep the unsubscribe token (`?t=`) out of Caddy's logs; the API does the same for its own. Mail providers call that address with the token in it, because the standard for one-click unsubscribing (RFC 8058) leaves no other place.
+
+Check it from **outside**, for example from your own computer:
+```
+curl.exe -s -o NUL -w "%{http_code}`n" https://api.yourdomain.com/internal/automation/due/reminder
+(Test-NetConnection api.yourdomain.com -Port 8001 -WarningAction SilentlyContinue).TcpTestSucceeded
+```
+Expected: `404` and `False`. A `401` means the proxy forwards to the internal API: fix that before anything else.
+
+**One-click unsubscribing** works in Gmail and other mail apps only if the email's DKIM signature covers both `List-Unsubscribe` headers. Before launch, send yourself a review request through Resend, open "Show original", and look for `list-unsubscribe` and `list-unsubscribe-post` in the `h=` part of `DKIM-Signature`.
+
 ## Put your changes in Git
 ```
 git add -A
@@ -651,6 +922,14 @@ git push
 ## Common problems
 | Symptom | Cause and fix |
 | --- | --- |
+| `role automation is missing: run infra/postgres/roles.sql` | Your database is older than Phase 4b-1; run the `roles.sql` commands at the start of step 5, then `alembic upgrade head` again |
+| `UNSUBSCRIBE_SECRET must be set outside development`, or `API_PUBLIC_URL must be this API's public https:// address` | New in Phase 4b-1; add both to the environment (step 11) |
+| `401 invalid service credential` from port 8001 | `$n8n` is empty or old, or the credential expired or was revoked: `python -m app.automation.credential list`, then `rotate --overlap-hours 0` (step 9j) |
+| `a credential already exists: use rotate, or revoke it first` | `create` is for the first one only. `rotate` makes a new one and lets the old one work for another 24 hours |
+| An automatic email is `accepted` but never arrives | The publisher (7b) or the worker (7) is not running, or the worker found it was no longer right: its terminal says why |
+| A visit never appears in the review or missed-visit list | The switch was off when the visit was marked, it was marked before Phase 4b-1, or it ended more than 7 days ago |
+| `409 follow_up_sent` when changing an outcome | The customer has already had an email about it, so the outcome is final |
+| `422 review_link_required` | Review requests need a link: set `review_link` first, or in the same request |
 | `roles outbox_relay and maintenance are missing: run infra/postgres/roles.sql` | Your database is older than Phase 4a; run the `roles.sql` commands at the start of step 5, then `alembic upgrade head` again |
 | A booking sends no email | Is the publisher running (7b), and the worker (7)? The worker logs why it did not send: `not sent: no owner has confirmed their email address`, `no email address`, `daily limit for this address reached`. Bookings made before migration 0014 never get one |
 | API error `column b.contact_email does not exist`, or the publisher's `function outbox_claim(...) does not exist` | Migration 0014 has not run: `alembic upgrade head` |
@@ -721,4 +1000,4 @@ git push
 | `EMAIL_PROVIDER=console only in development` | Set `EMAIL_PROVIDER=resend` and `RESEND_API_KEY` outside development |
 | `/health/ready` shows `"rate_limiting": "degraded"` | Redis is unreachable; start it (`docker compose up -d redis`) |
 
-Note: the Phase 3a steps (5 and 8b) were checked on Windows with Docker Desktop. A throwaway database received `roles.sql` through the exact command in step 5, then `alembic upgrade head`, then every command in 8b against a running API. Step 10 (everything in Docker) has not been checked on this machine. If a step fails, send me the exact error text.
+Note: the Phase 3a steps (5 and 8b) were checked on Windows with Docker Desktop. A throwaway database received `roles.sql` through the exact command in step 5, then `alembic upgrade head`, then every command in 8b against a running API. Step 10 (everything in Docker) has not been checked on this machine. The commands of step 9j were run the same way, with a throwaway database, except for the three dashboard steps, which the automated tests cover; the Caddy example was checked with Caddy 2 in Docker, but not on a real server. If a step fails, send me the exact error text.

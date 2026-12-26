@@ -120,7 +120,7 @@ def main(argv: list[str] | None = None) -> None:
                       f"expires {r.expires_at or 'never'}  last used {r.last_used_at or 'never'}")
     engine.dispose()
     if token:  # after the commit: a token that was printed works
-        print("Copy it now, it is not shown again:", file=sys.stderr)
+        print("This token is given only once. Store it now.", file=sys.stderr)
         print(token)
 
 

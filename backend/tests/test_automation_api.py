@@ -18,7 +18,7 @@ from sqlalchemy import text
 from sqlalchemy.exc import DBAPIError
 
 from app.automation import credential, unsubscribe, unsubscribe_routes
-from app.config import Settings, settings
+from app.config import DEV_UNSUBSCRIBE_SECRET, Settings, settings
 from app.main import app as public_app
 from app.queue import EMAIL_QUEUE, redis_client
 from automation_helpers import D, H, set_up, visit, zone_where_it_is
@@ -329,7 +329,7 @@ def test_production_needs_the_secret_and_a_public_https_address():
     slash = Settings(**{**PROD, "api_public_url": "https://api.example.com/"})
     assert slash.api_public_url == "https://api.example.com"
     for change, message in (
-        ({"unsubscribe_secret": settings.unsubscribe_secret}, "UNSUBSCRIBE_SECRET must be set"),
+        ({"unsubscribe_secret": DEV_UNSUBSCRIBE_SECRET}, "UNSUBSCRIBE_SECRET must be set"),
         ({"unsubscribe_secret": "short"}, "at least 32 bytes"),
         ({"api_public_url": "http://api.example.com"}, "API_PUBLIC_URL"),
     ):

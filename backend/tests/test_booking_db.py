@@ -345,7 +345,7 @@ def test_outbox_refuses_unknown_event_types(app_engine, shop):
     assert constraint_of(exc) == "outbox_events_event_type"
 
 
-@pytest.mark.parametrize("sql", ["UPDATE outbox_events SET published_at = now()", "DELETE FROM outbox_events"])
+@pytest.mark.parametrize("sql", ["UPDATE outbox_events SET created_at = now()", "DELETE FROM outbox_events"])
 def test_app_user_may_only_append_to_the_outbox(app_engine, shop, sql):
     add_event(app_engine, shop["tid"], book(app_engine, shop, T10))
     with pytest.raises(ProgrammingError), tenant_session(shop["tid"], bind=app_engine) as s:

@@ -43,6 +43,8 @@ export function bookingAt(minutesFromNow: number, overrides: Partial<Booking> = 
     customer_phone: CUSTOMER.phone,
     customer_email: CUSTOMER.email,
     contact_name: null,
+    contact_email: null,
+    email_customer: true,
     customer_note: null,
     start_at: start.toISOString(),
     end_at: end.toISOString(),

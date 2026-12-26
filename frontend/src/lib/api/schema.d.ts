@@ -1030,6 +1030,17 @@ export interface components {
              * @enum {string}
              */
             source: "staff" | "chat" | "voice";
+            /**
+             * Contact Email
+             * @description With customer_id: send this booking's emails here instead of the address on file, which is not changed. With customer details, use customer.email
+             */
+            contact_email?: string | null;
+            /**
+             * Email Customer
+             * @description False: send the customer no emails about this booking
+             * @default true
+             */
+            email_customer: boolean;
         };
         /**
          * BookingOptionsOut
@@ -1078,6 +1089,16 @@ export interface components {
              * @description The name typed when booking, if any
              */
             contact_name: string | null;
+            /**
+             * Contact Email
+             * @description The email given for this booking, if any; its emails go here
+             */
+            contact_email: string | null;
+            /**
+             * Email Customer
+             * @description False: staff switched the customer's emails off for this booking
+             */
+            email_customer: boolean;
             /** Customer Note */
             customer_note: string | null;
             /**
@@ -1143,6 +1164,16 @@ export interface components {
             slot_interval_minutes: number;
             /** Public Booking Enabled */
             public_booking_enabled: boolean;
+            /**
+             * Owner Booking Emails
+             * @description Email owners about new and cancelled online bookings
+             */
+            owner_booking_emails: boolean;
+            /**
+             * Can Email Customers
+             * @description Read-only: an owner has confirmed their email address. Until then customers get no emails
+             */
+            can_email_customers: boolean;
         };
         /**
          * BookingSettingsPatch
@@ -1194,6 +1225,11 @@ export interface components {
              * @example true
              */
             public_booking_enabled?: boolean | null;
+            /**
+             * Owner Booking Emails
+             * @example true
+             */
+            owner_booking_emails?: boolean | null;
         };
         /** BusinessIn */
         BusinessIn: {
@@ -1666,6 +1702,11 @@ export interface components {
             booking_horizon_days: number;
             /** Cancel Cutoff Minutes */
             cancel_cutoff_minutes: number;
+            /**
+             * Emails Customers
+             * @description Whether a booking with an email address gets a confirmation email
+             */
+            emails_customers: boolean;
         };
         /** PublicManageIn */
         PublicManageIn: {

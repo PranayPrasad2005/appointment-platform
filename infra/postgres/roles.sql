@@ -16,4 +16,14 @@ BEGIN
   IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'public_lookup') THEN
     CREATE ROLE public_lookup NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
   END IF;
+  -- Owns the outbox publisher's functions (migration 0014): reads which events
+  -- are due in every business and records how delivery went, nothing else.
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'outbox_relay') THEN
+    CREATE ROLE outbox_relay NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
+  END IF;
+  -- Owns the daily cleanup functions (migration 0014): deletes rows past their
+  -- retention period. Separate, so delivering events never includes deleting.
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'maintenance') THEN
+    CREATE ROLE maintenance NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
+  END IF;
 END $$;

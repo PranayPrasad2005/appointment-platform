@@ -82,7 +82,7 @@ export function DetailsStep({
             </InputGroup>
           )}
         </FormField>
-        <FormField label="Email (optional)" error={errors.email?.message}>
+        <FormField label="Email (optional)" hint={info.emails_customers ? "For your confirmation, with a link to cancel." : undefined} error={errors.email?.message}>
           {(control) => <Input {...control} type="email" inputMode="email" autoComplete="email" {...register("email")} />}
         </FormField>
         <FormField label="Note for the business (optional)" hint="Anything they should know before you arrive." error={errors.note?.message}>

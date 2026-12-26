@@ -50,6 +50,10 @@ class BookingSettingsOut(BaseModel):
     cancel_cutoff_minutes: int
     slot_interval_minutes: int
     public_booking_enabled: bool
+    owner_booking_emails: bool = Field(description="Email owners about new and cancelled online bookings")
+    can_email_customers: bool = Field(
+        description="Read-only: an owner has confirmed their email address. Until then customers get no emails"
+    )
 
 
 class CountryOption(BaseModel):
@@ -103,6 +107,7 @@ class BookingSettingsPatch(_Patch):
         default=None, examples=[SETTINGS_EXAMPLE["slot_interval_minutes"]]
     )
     public_booking_enabled: bool | None = Field(default=None, examples=[True])
+    owner_booking_emails: bool | None = Field(default=None, examples=[True])
 
     @field_validator("timezone")
     @classmethod
@@ -313,11 +318,19 @@ class BookingIn(BaseModel):
     customer: CustomerDetails | None = None
     note: str | None = Field(default=None, max_length=1000)
     source: Literal["staff", "chat", "voice"] = "staff"
+    contact_email: EmailStr | None = Field(
+        default=None,
+        description="With customer_id: send this booking's emails here instead of the address on file, "
+        "which is not changed. With customer details, use customer.email",
+    )
+    email_customer: bool = Field(default=True, description="False: send the customer no emails about this booking")
 
     @model_validator(mode="after")
     def _one_customer(self):
         if (self.customer_id is None) == (self.customer is None):
             raise ValueError("give either customer_id or customer")
+        if self.contact_email and self.customer:
+            raise ValueError("with customer details, use customer.email instead of contact_email")
         return self
 
 
@@ -342,6 +355,8 @@ class BookingOut(BaseModel):
     customer_phone: str
     customer_email: str | None
     contact_name: str | None = Field(description="The name typed when booking, if any")
+    contact_email: str | None = Field(description="The email given for this booking, if any; its emails go here")
+    email_customer: bool = Field(description="False: staff switched the customer's emails off for this booking")
     customer_note: str | None
     start_at: datetime
     end_at: datetime
@@ -378,6 +393,7 @@ class PublicInfoOut(BaseModel):
     min_lead_minutes: int
     booking_horizon_days: int
     cancel_cutoff_minutes: int
+    emails_customers: bool = Field(description="Whether a booking with an email address gets a confirmation email")
 
 
 class PublicStaffOut(BaseModel):

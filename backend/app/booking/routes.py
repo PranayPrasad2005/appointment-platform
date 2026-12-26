@@ -122,6 +122,8 @@ def create_booking(
             customer_id=body.customer_id,
             customer=CustomerInput(**body.customer.model_dump()) if body.customer else None,
             note=body.note,
+            contact_email=body.contact_email,
+            email_customer=body.email_customer,
         )
         return service.create_booking(
             s, req, now=utc_now(), created_by_user_id=user.user_id, idempotency_key=idempotency_key

@@ -1,0 +1,16 @@
+Subject: A booking was cancelled
+
+Hello,
+
+$cancelled_by cancelled a booking at $business_name. The time is free again.
+
+Customer: $customer_name
+Service: $service_name
+With: $staff_name
+When: $when
+
+Open the booking:
+$booking_url
+
+You get this email because you own $business_name on Hourloom. Switch these emails off in Settings:
+$settings_url

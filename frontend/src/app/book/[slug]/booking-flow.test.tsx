@@ -80,8 +80,22 @@ describe("BookingFlow", () => {
     expect(post!.body).toEqual({ service_id: HAIRCUT.id, start_at: TEN.start_at, customer: { name: "Priya", phone: "98765 43210" } });
     expect(post!.headers["idempotency-key"]).toMatch(/^[0-9a-f-]{36}$/);
     expect(screen.getByLabelText("Manage link")).toHaveValue(created(TEN).manage_url);
-    expect(screen.getByText(/Confirmation messages are coming soon/)).toBeInTheDocument();
+    expect(screen.getByText("Save the link above")).toBeInTheDocument(); // no email address was typed
+    expect(screen.getByText(/WhatsApp confirmations are coming soon/)).toBeInTheDocument();
     expect(sessionStorage.getItem(attemptKey(SLUG))).toBeNull();
+  });
+
+  it.each([true, false])("promises a confirmation email only if the business can send one (%s)", async (can) => {
+    const { user } = setup({}, { ...INFO, emails_customers: can });
+    await toDetails(user);
+    expect(screen.queryByText(/For your confirmation/) !== null).toBe(can);
+    await user.type(screen.getByLabelText(/^Email/), "priya@example.com");
+    await fillAndReview(user);
+    await user.click(screen.getByRole("button", { name: "Confirm booking" }));
+    await screen.findByRole("heading", { name: "You’re booked" });
+    expect(screen.queryByText("A confirmation email is on its way") !== null).toBe(can);
+    expect(screen.queryByText("priya@example.com") !== null).toBe(can);
+    expect(screen.queryByText("Save the link above") !== null).toBe(!can);
   });
 
   it("skips the person step for a one-person service", async () => {

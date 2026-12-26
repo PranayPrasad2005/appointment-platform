@@ -1,0 +1,13 @@
+Subject: Your booking is confirmed
+
+Hello,
+
+Your booking with $business_name is confirmed.
+
+Service: $service_name
+With: $staff_name
+When: $when
+
+To change or cancel it, please contact $business_name directly.
+
+If you did not make this booking, someone typed your address by mistake. You can ignore this email.

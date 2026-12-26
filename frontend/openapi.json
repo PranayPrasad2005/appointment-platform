@@ -3176,6 +3176,25 @@
             ],
             "title": "Source",
             "default": "staff"
+          },
+          "contact_email": {
+            "anyOf": [
+              {
+                "type": "string",
+                "format": "email"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contact Email",
+            "description": "With customer_id: send this booking's emails here instead of the address on file, which is not changed. With customer details, use customer.email"
+          },
+          "email_customer": {
+            "type": "boolean",
+            "title": "Email Customer",
+            "description": "False: send the customer no emails about this booking",
+            "default": true
           }
         },
         "additionalProperties": false,
@@ -3272,6 +3291,23 @@
             ],
             "title": "Contact Name",
             "description": "The name typed when booking, if any"
+          },
+          "contact_email": {
+            "anyOf": [
+              {
+                "type": "string"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Contact Email",
+            "description": "The email given for this booking, if any; its emails go here"
+          },
+          "email_customer": {
+            "type": "boolean",
+            "title": "Email Customer",
+            "description": "False: staff switched the customer's emails off for this booking"
           },
           "customer_note": {
             "anyOf": [
@@ -3392,6 +3428,8 @@
           "customer_phone",
           "customer_email",
           "contact_name",
+          "contact_email",
+          "email_customer",
           "customer_note",
           "start_at",
           "end_at",
@@ -3473,6 +3511,16 @@
           "public_booking_enabled": {
             "type": "boolean",
             "title": "Public Booking Enabled"
+          },
+          "owner_booking_emails": {
+            "type": "boolean",
+            "title": "Owner Booking Emails",
+            "description": "Email owners about new and cancelled online bookings"
+          },
+          "can_email_customers": {
+            "type": "boolean",
+            "title": "Can Email Customers",
+            "description": "Read-only: an owner has confirmed their email address. Until then customers get no emails"
           }
         },
         "type": "object",
@@ -3483,7 +3531,9 @@
           "booking_horizon_days",
           "cancel_cutoff_minutes",
           "slot_interval_minutes",
-          "public_booking_enabled"
+          "public_booking_enabled",
+          "owner_booking_emails",
+          "can_email_customers"
         ],
         "title": "BookingSettingsOut"
       },
@@ -3597,6 +3647,20 @@
               }
             ],
             "title": "Public Booking Enabled",
+            "examples": [
+              true
+            ]
+          },
+          "owner_booking_emails": {
+            "anyOf": [
+              {
+                "type": "boolean"
+              },
+              {
+                "type": "null"
+              }
+            ],
+            "title": "Owner Booking Emails",
             "examples": [
               true
             ]
@@ -4662,6 +4726,11 @@
           "cancel_cutoff_minutes": {
             "type": "integer",
             "title": "Cancel Cutoff Minutes"
+          },
+          "emails_customers": {
+            "type": "boolean",
+            "title": "Emails Customers",
+            "description": "Whether a booking with an email address gets a confirmation email"
           }
         },
         "type": "object",
@@ -4672,7 +4741,8 @@
           "calling_code",
           "min_lead_minutes",
           "booking_horizon_days",
-          "cancel_cutoff_minutes"
+          "cancel_cutoff_minutes",
+          "emails_customers"
         ],
         "title": "PublicInfoOut"
       },

@@ -1,4 +1,4 @@
-# Setup on your own machine (Phases 1, 2, 3a and 3b steps 1 to 6)
+# Setup on your own machine (Phases 1, 2, 3a, 3b steps 1 to 6, and 4a)
 
 Goal: run PostgreSQL and Redis in Docker, run the API and the email worker on your computer, try signup, login and password reset, set up a business and take a booking through the public booking API, run the Hourloom web app and set the business up in its dashboard, and run the tests.
 
@@ -49,13 +49,13 @@ If activation is blocked, run `Set-ExecutionPolicy -Scope CurrentUser RemoteSign
 
 ## 5. Create the tables
 
-**Database created before Phase 3a? Update the roles first.** Migration 0011 needs the `public_lookup` role, and `roles.sql` only ran when your database volume was first created. Run it again against your local `platform` database, from the project folder (not `backend`). It only creates roles that are missing, so it is safe to repeat:
+**Database created before Phase 4a? Update the roles first.** Migration 0011 needs the role `public_lookup` and migration 0014 the roles `outbox_relay` and `maintenance`, and `roles.sql` only ran when your database volume was first created. Run it again against your local `platform` database, from the project folder (not `backend`). It only creates roles that are missing, so it is safe to repeat:
 ```
 cd C:\Projects\appointment-platform
 Get-Content infra\postgres\roles.sql | docker compose exec -T postgres psql -U owner -d platform -v ON_ERROR_STOP=1
-docker compose exec -T postgres psql -U owner -d platform -tAc "SELECT rolname FROM pg_roles WHERE rolname IN ('app_user', 'auth_lookup', 'public_lookup') ORDER BY 1"
+docker compose exec -T postgres psql -U owner -d platform -tAc "SELECT rolname FROM pg_roles WHERE rolname IN ('app_user', 'auth_lookup', 'public_lookup', 'outbox_relay', 'maintenance') ORDER BY 1"
 ```
-Expected output: `DO` from the first command, then three lines from the second: `app_user`, `auth_lookup`, `public_lookup`. (Roles belong to the whole PostgreSQL server, not one database, so if you have already run the tests, `public_lookup` may exist already. That is fine.)
+Expected output: `DO` from the first command, then five lines from the second: `app_user`, `auth_lookup`, `maintenance`, `outbox_relay`, `public_lookup`. (Roles belong to the whole PostgreSQL server, not one database, so if you have already run the tests, they may exist already. That is fine.)
 
 Migration 0009 makes `customers.phone` required. Check that no existing customer lacks one (a fresh database has no customers at all):
 ```
@@ -69,7 +69,7 @@ cd backend
 alembic upgrade head
 alembic current
 ```
-`alembic upgrade head` prints one `Running upgrade` line for each migration it applies (on a Phase 2 database: `0006 -> 0007` up to `0012 -> 0013`; if you followed the earlier steps, just `0012 -> 0013`). `alembic current` should print `0013 (head)`. The migrations, in order:
+`alembic upgrade head` prints one `Running upgrade` line for each migration it applies (on a Phase 2 database: `0006 -> 0007` up to `0013 -> 0014`; if you followed the earlier steps, just `0013 -> 0014`). `alembic current` should print `0014 (head)`. The migrations, in order:
 
 | Migration | What it adds |
 | --- | --- |
@@ -86,6 +86,7 @@ alembic current
 | 0011 | `public_tenant_by_slug`, owned by `public_lookup` |
 | 0012 | Lowers the maximum `cancel_cutoff_minutes` from 43200 (30 days) to 10080 (7 days) |
 | 0013 | `invitations`, `auth_find_invitation` and `auth_consume_invitation` (owned by `auth_lookup`), and the `member.*` outbox events |
+| 0014 | `outbox_deliveries`, the publisher's functions (owned by `outbox_relay`) and the cleanup's (owned by `maintenance`), booking email settings |
 
 To look inside: `docker compose exec postgres psql -U owner -d platform -c "\dt"`.
 
@@ -103,6 +104,14 @@ cd backend
 python -m app.email.worker
 ```
 Expected: `email worker started with provider console`. In development the worker prints every email, links included, to this terminal instead of sending it. Run only one worker: a second one exits with `another email worker is already running` (see Common problems).
+
+## 7b. Run the outbox publisher (one more terminal)
+```
+cd backend
+.venv\Scripts\Activate.ps1
+python -m app.publisher
+```
+Expected: `outbox publisher started`, and once a day a line such as `cleanup: idempotency_keys 3, booking_links 1, ...`. It hands booking events to the email worker. Without it bookings work, but nobody gets an email about them until it runs again. More than one may run at the same time.
 
 ## 8. Try it (terminal 3, or the /docs page)
 Sign up:
@@ -188,7 +197,7 @@ Invoke-RestMethod -Method Post -Uri "$api/public/$slug/bookings/cancel" -Content
 ```
 Expected: `status : cancelled`. Running the same command again fails with `{"detail":"invalid or expired link","code":"invalid_link"}`, because a manage link cancels once.
 
-Each change wrote an outbox event for Phase 4 to deliver:
+Each change wrote an outbox event, which the publisher delivers (7b):
 ```
 docker compose exec -T postgres psql -U owner -d platform -c "SELECT event_type, payload->>'status' AS status FROM outbox_events ORDER BY created_at"
 ```
@@ -202,7 +211,7 @@ The tests create their own throwaway database (`platform_test`), so they need th
 $env:TEST_OWNER_URL="postgresql+psycopg://owner:owner_password@localhost:5432/platform_test"
 pytest -q
 ```
-Expected: `703 passed` (about a minute and a half). Lint: `ruff check .`, expected `All checks passed!`. Both tools come from `requirements-dev.txt` (step 4).
+Expected: `788 passed` (about a minute and a half). Lint: `ruff check .`, expected `All checks passed!`. Both tools come from `requirements-dev.txt` (step 4).
 
 ## 9b. Run the web app (Phase 3b)
 The Hourloom web app lives in `frontend/` (Next.js, TypeScript). It talks to the API from step 6, which must be running, and it shows the emails from step 7's worker as links you can open.
@@ -386,10 +395,10 @@ $b = Invoke-WebRequest -Method Post -Uri "$api/bookings" -Headers $auth -Content
 21. Device toolbar (Ctrl+Shift+M), a phone about 390px wide, as the owner. Calendar day view shows one column with a **Team member** switcher above it; switching changes the column and `staff=` in the address. The drawer rises from the bottom.
 22. Leave Today open in one tab, make a booking in another tab (or with PowerShell step 5). Expected: within 60 seconds, or as soon as you switch back to the tab, the new booking appears without reloading.
 
-**Checks** in `frontend`: `npm run lint`, `npm run typecheck`, `npm test` (expected `Tests  348 passed`), `npm run build`, and `npm run api:types` followed by `git status` (no change). In `backend`: `pytest -q` (expected `703 passed`) and `ruff check .`.
+**Checks** in `frontend`: `npm run lint`, `npm run typecheck`, `npm test` (expected `Tests  360 passed`), `npm run build`, and `npm run api:types` followed by `git status` (no change). In `backend`: `pytest -q` (expected `788 passed`) and `ruff check .`.
 
 ## 9e. Public booking pages (Phase 3b step 3)
-Customers now book at `http://localhost:3000/book/<your-slug>` and manage their booking from the link they get. Start the API (step 6) and the web app (9b); the email worker is not needed. **No migration** is needed: `GET /public/{slug}` gained two read-only fields (`country_code`, `calling_code`). After pulling, run `npm ci` in `frontend` once, and add `NEXT_PUBLIC_APP_URL=http://localhost:3000` to `frontend\.env.local` (see `.env.example`).
+Customers now book at `http://localhost:3000/book/<your-slug>` and manage their booking from the link they get. Start the API (step 6) and the web app (9b); the email worker and the publisher are needed only for the emails (9i). **No migration** is needed: `GET /public/{slug}` gained two read-only fields (`country_code`, `calling_code`). After pulling, run `npm ci` in `frontend` once, and add `NEXT_PUBLIC_APP_URL=http://localhost:3000` to `frontend\.env.local` (see `.env.example`).
 
 **Before you start:** as the owner, in **Settings**, check that **Public booking** is on, the country is India and the timezone `Asia/Kolkata`; you need the service and Asha and Ben with hours from 9c/9d. The **Your booking link** box (Settings and Today) shows the address, with **Copy link** and **Share on WhatsApp**.
 
@@ -399,7 +408,7 @@ Customers now book at `http://localhost:3000/book/<your-slug>` and manage their 
 3. Choose the service. With two people: **Who would you like?** with **Any available** first. Choose it. (A one-person service skips this step: "Step 2 of 4".)
 4. Expected: a strip of 14 days from today. Days without open times are struck through and cannot be chosen; the first open day is selected. Times are buttons under Morning, Afternoon and Evening. Press Tab to reach the strip, then the arrow keys: the selection moves only between open days. Click **Later dates**: the next 14 days; it disappears at your booking horizon, with "Bookings open up to …".
 5. Pick a time. **Your details**: the phone field shows `+91`. Type `98765 22222` with no country code, your name, and **Continue**. Typing `+44…` makes the `+91` disappear.
-6. **Check and confirm** lists everything with **Change** links. Click **Confirm booking**. Expected: "You're booked", the summary, **Cancel by** (24 hours before by default), the manage link with **Copy link** and **Add to calendar**, and a note that confirmation messages are coming soon.
+6. **Check and confirm** lists everything with **Change** links. Click **Confirm booking**. Expected: "You're booked", the summary, **Cancel by** (24 hours before by default), the manage link with **Copy link** and **Add to calendar**, and a note about the confirmation email (9i).
 7. **Add to calendar** downloads `booking.ics`. Open it (Outlook or the Windows Calendar app), or import it into Google Calendar. Expected: the right time. Open it in Notepad: `DTSTART;TZID=Asia/Kolkata:…` with the Kolkata wall time and a `VTIMEZONE` block with `TZOFFSETTO:+0530`.
 8. In the dashboard (owner, another window), the booking is on **Today** or the calendar with "Booked through: Online booking page", customer `+919876522222`.
 9. **Retry safety.** Book again up to **Check and confirm**. In DevTools (F12) > Network, choose **Offline**, click **Confirm booking**. Expected: "Can't reach Hourloom…". Application > Session storage shows `hourloom.book.<slug>` with a `key`. Switch back to **No throttling** and **reload the page**. Expected: the review step again with "Your last attempt may not have finished…". Confirm. Expected: booked once; the Network tab shows the same `Idempotency-Key` header as the offline attempt, and the session storage entry is gone. **Start over** also removes it, and it expires by itself after 30 minutes.
@@ -437,10 +446,10 @@ npm run dev -- -H 0.0.0.0
 5. Share the link to yourself on WhatsApp from the phone to see the preview. (WhatsApp's servers cannot reach your PC, so a preview with title and description only appears once the app is deployed on a public address; locally you see a plain link.)
 6. **Afterwards:** Ctrl+C in both terminals, and set `.env.local` back to `http://localhost:8000` and `http://localhost:3000`. The `$env:` values disappear when you close the terminals.
 
-**Checks** in `frontend`: `npm run lint`, `npm run typecheck`, `npm test` (expected `Tests  348 passed`), `npm run build` (lists `/book/[slug]` and `/book/[slug]/manage`), and `npm run api:types` followed by `git status` (no change). In `backend`: `pytest -q` (expected `703 passed`) and `ruff check .`.
+**Checks** in `frontend`: `npm run lint`, `npm run typecheck`, `npm test` (expected `Tests  360 passed`), `npm run build` (lists `/book/[slug]` and `/book/[slug]/manage`), and `npm run api:types` followed by `git status` (no change). In `backend`: `pytest -q` (expected `788 passed`) and `ruff check .`.
 
 ## 9f. End-to-end tests (Phase 3b step 4)
-Seven journeys, and tests of forms before JavaScript has loaded, in a real browser (Chromium) against the real stack: a migrated database, the API, the email worker and the production build of the web app. One command prepares and starts all of it, and stops it at the end.
+Eight journeys, and tests of forms before JavaScript has loaded, in a real browser (Chromium) against the real stack: a migrated database, the API, the email worker, the publisher and the production build of the web app. One command prepares and starts all of it, and stops it at the end.
 
 You need Docker Desktop running and the venv from step 4. The tests use their own ports (3100 and 8100), database (`platform_e2e`) and Redis database (14), so your development data is safe and `npm run dev` can stay open.
 
@@ -464,10 +473,10 @@ database platform_e2e recreated and migrated, Redis database emptied
 > Build the web app
 ...
 > End-to-end tests
-Running 13 tests using 1 worker
-  13 passed
+Running 14 tests using 1 worker
+  14 passed
 ```
-Lines starting with `[api]`, `[worker]` or `[web]` are the servers' own output.
+Lines starting with `[api]`, `[worker]`, `[publisher]` or `[web]` are the servers' own output.
 
 **Useful variations** (everything after `--` goes to Playwright):
 ```
@@ -523,7 +532,7 @@ You need `you@example.com` from 9c, with Asha and Ben on the team. Use a normal 
 
 **Limits:** 20 invitation emails a day per business (resends count), 3 resends a day per invitation, 5 a day to one address across all businesses.
 
-**Checks** in `frontend`: `npm run lint`, `npm run typecheck`, `npm test` (expected `Tests  348 passed`), `npm run build`, `npm run e2e` (expected `13 passed`), and `npm run api:types` followed by `git status` (no change). In `backend`: `pytest -q` (expected `703 passed`) and `ruff check .`.
+**Checks** in `frontend`: `npm run lint`, `npm run typecheck`, `npm test` (expected `Tests  360 passed`), `npm run build`, `npm run e2e` (expected `14 passed`), and `npm run api:types` followed by `git status` (no change). In `backend`: `pytest -q` (expected `788 passed`) and `ruff check .`.
 
 ## 9h. A new business with an existing account (Phase 3b step 6)
 There is no migration. Restart the API and the worker, and run `npm run dev` as before. You need `you@example.com` and `ben@example.com` from 9g.
@@ -549,14 +558,59 @@ There is no migration. Restart the API and the worker, and run `npm run dev` as 
 
 **Checks:** the same as in 9g.
 
+## 9i. Booking emails (Phase 4a)
+Stop the API and the worker (Ctrl+C). Run the `roles.sql` commands and `alembic upgrade head` from step 5. Expected: `Running upgrade 0013 -> 0014`. Then start the API (6), the worker (7), the publisher (7b) and the web app (9b).
+
+You need `you@example.com` with a confirmed address, a service, and Asha with hours. Emails appear in the **worker's** terminal.
+
+*An online booking*
+1. Open your booking link in a private window and book a time at least two days ahead, with the email `priya@example.com` and a note. Expected: under "You're booked", "A confirmation email is on its way" with that address.
+2. The publisher's terminal shows two `delivered booking.created` lines, the worker's two emails:
+   - to `priya@example.com`, "Your booking is confirmed": the time with "Kolkata time (GMT+5:30)", a `/manage#t=` link, and **no** name and **no** note;
+   - to `you@example.com`, "New online booking": the customer's name and a link to the booking.
+3. Open the link from the first email and cancel. Expected: "Your booking is cancelled" to Priya, "A booking was cancelled" to you.
+4. Book again **without** an email, with the same phone number. Expected on the page: "Save the link above". The worker says `not sent: no email address`, although the customer has one on file.
+
+*From the dashboard*
+5. **New booking**, find Priya. Expected: "Confirmation email" shows `priya@example.com`. Change it to `mum@example.com` and book. The confirmation goes there; the booking shows **Email given**, and Priya's own details are unchanged.
+6. Make another one with **Email the customer about this booking** switched off. Expected: `customer emails are switched off for this booking`, and the drawer says "Off for this booking". Cancel it: no email either.
+7. **Settings** > **Email owners about online bookings**: off, save. Book online. Expected: only the customer's email. Switch it on again.
+
+*Before the owner has confirmed their address*
+8. Sign up with a new address and do **not** open the verify link. Expected on Today and in Settings: "Your customers get no emails yet". Set up a service and a person, and book online with an email address. Expected: the page says "Save the link above", and no email is sent. Open the verify link: the warning is gone, and new online bookings promise an email (after up to a minute: the page is cached).
+
+*When something is down*
+9. Stop the publisher, make a booking, start it again. Expected: the emails go out then.
+10. Start a second publisher in another terminal and make a few bookings. Expected: each delivery appears in only one of the two.
+11. `docker compose stop redis`, wait for errors in both terminals, `docker compose start redis`. Expected: the worker and the publisher carry on by themselves.
+
+**What happened to an email?** From the project folder:
+```
+docker compose exec -T postgres psql -U owner -d platform -c "SELECT created_at, template, recipient, status, attempts, last_error FROM notification_log ORDER BY created_at DESC LIMIT 20"
+```
+`sent`, `retrying`, `skipped` (with the reason), `dead` (given up), or `sending` (an attempt is running, or the worker stopped in the middle of one).
+
+**Deliveries that were given up** (also an ERROR `is dead after 10 attempts` in the publisher's log):
+```
+docker compose exec -T postgres psql -U owner -d platform -c "SELECT d.id, d.tenant_id, e.event_type, d.target, d.attempts, d.last_error, d.updated_at FROM outbox_deliveries d JOIN outbox_events e ON e.id = d.event_id WHERE d.status = 'dead' ORDER BY d.updated_at DESC"
+```
+Once the cause is fixed, try one again (safe: an email already sent is not sent twice):
+```
+docker compose exec -T postgres psql -U owner -d platform -c "UPDATE outbox_deliveries SET status = 'pending', attempts = 0, next_attempt_at = now() WHERE id = '<id>'"
+```
+
+**Cleanup by hand:** in `backend`, `python -m app.publisher.cleanup`. What is deleted, and when, is in UNDERSTANDING.md ("Retention").
+
+**Checks:** the same as in 9g.
+
 ## 10. Run everything in Docker instead
 ```
 Copy-Item .env.example .env
 docker compose up -d --build
 docker compose run --rm api alembic upgrade head
-docker compose logs -f email-worker
+docker compose logs -f email-worker outbox-publisher
 ```
-This runs the API on port 8000 and the email worker in containers. Emails appear in the `email-worker` logs.
+This runs the API on port 8000, the email worker and the outbox publisher in containers. Emails appear in the `email-worker` logs.
 
 ## 11. Sending real email (staging and production)
 In `.env` (or the server's environment):
@@ -572,6 +626,8 @@ CORS_ORIGINS=["https://app.yourdomain.com"]
 `CORS_ORIGINS` lists the web app's exact origin (scheme, host and port; no path, no trailing slash). Without it, browsers block the web app's calls to the API. `*` is refused at startup.
 
 Verify the sending domain in Resend first (SPF and DKIM records); until then Resend refuses with a 403, and the worker dead-letters the email. The app refuses to start outside development with the default `JWT_SECRET`, with `EMAIL_PROVIDER=console`, or with `resend` and no key.
+
+**Keep click tracking off in Resend** (Domains > your domain > the **Configuration** tab > tracking metrics; it is off by default, leave it so). With it on, Resend rewrites every link in our HTML emails to point to a tracking address and forwards the click. Verify, reset, invitation and manage links carry a secret token after the `#`, which browsers never send to any server. A rewritten link contains the whole original address, token included, so the tokens would sit in the tracking service's links and logs, and anyone with access to those could reset a password or cancel a booking. Check it by sending yourself a password reset: hover over the link, and it must start with your own `APP_BASE_URL`. Leave open tracking off too; it adds a tracking image we do not need.
 
 ## Running behind the reverse proxy (production)
 Rate limits key on the client's IP address. Behind Caddy, every connection to the API comes from Caddy, so uvicorn must be told to read the real client IP from the `X-Forwarded-For` header that Caddy adds:
@@ -595,6 +651,9 @@ git push
 ## Common problems
 | Symptom | Cause and fix |
 | --- | --- |
+| `roles outbox_relay and maintenance are missing: run infra/postgres/roles.sql` | Your database is older than Phase 4a; run the `roles.sql` commands at the start of step 5, then `alembic upgrade head` again |
+| A booking sends no email | Is the publisher running (7b), and the worker (7)? The worker logs why it did not send: `not sent: no owner has confirmed their email address`, `no email address`, `daily limit for this address reached`. Bookings made before migration 0014 never get one |
+| API error `column b.contact_email does not exist`, or the publisher's `function outbox_claim(...) does not exist` | Migration 0014 has not run: `alembic upgrade head` |
 | `docker: command not found` or daemon error | Docker Desktop is not running; start it |
 | `connection refused` on 5432 or 6379 | Containers are not up; run `docker compose ps`, then `docker compose up -d postgres redis` |
 | `role auth_lookup is missing: run infra/postgres/roles.sql` or `role public_lookup is missing: ...` | Your database is older than that role; run the `roles.sql` commands at the start of step 5, then `alembic upgrade head` again |

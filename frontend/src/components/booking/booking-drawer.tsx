@@ -86,6 +86,12 @@ export function BookingDrawer({ bookingId, timezone, onClose }: { bookingId: str
           </span>
         </Row>
         {typed && <Row label="Name given">{typed}</Row>}
+        {data.contact_email && data.contact_email !== data.customer_email && (
+          <Row label="Email given">
+            <span className="break-all">{data.contact_email}</span>
+          </Row>
+        )}
+        {!data.email_customer && <Row label="Emails">Off for this booking</Row>}
         {data.customer_note && (
           <Row label="Note">
             <span className="whitespace-pre-line">{data.customer_note}</span>

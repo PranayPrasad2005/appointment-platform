@@ -37,6 +37,13 @@ class PermanentEmailError(Exception):
     """Bad request, bad credentials, unverified domain: retrying cannot help."""
 
 
+class AlreadyAcceptedError(Exception):
+    """The provider took an email with this idempotency key before, with a different body.
+
+    Happens when a name changed between two attempts at one email. Sending under
+    another key could deliver it twice, so the first one stands."""
+
+
 class EmailProvider(Protocol):
     name: str
 
@@ -62,8 +69,11 @@ class ResendProvider:
 
     name = "resend"
     URL = "https://api.resend.com/emails"
-    # Resend answers 409 for two different reasons; only this one is worth a retry.
+    # Resend answers 409 for two reasons: the first is worth a retry, the second
+    # means the key was used within the last 24 hours with another body.
+    # https://resend.com/docs/dashboard/emails/idempotency-keys
     _RETRYABLE_409 = "concurrent_idempotent_requests"
+    _USED_KEY_409 = "invalid_idempotent_request"
 
     def __init__(self, api_key: str, sender: str, client: httpx2.Client | None = None):
         self._api_key = api_key
@@ -97,6 +107,8 @@ class ResendProvider:
             raise TransientEmailError(f"resend {response.status_code}: {detail}")
         if response.status_code == 409 and self._RETRYABLE_409 in detail:
             raise TransientEmailError(f"resend 409: {detail}")
+        if response.status_code == 409 and self._USED_KEY_409 in detail:
+            raise AlreadyAcceptedError(f"resend 409: {detail}")
         raise PermanentEmailError(f"resend {response.status_code}: {detail}")
 
     @staticmethod

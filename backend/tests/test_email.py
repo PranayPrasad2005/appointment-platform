@@ -16,6 +16,7 @@ from app.email.jobs import (
     queue_verify_email,
 )
 from app.email.providers import (
+    AlreadyAcceptedError,
     ConsoleProvider,
     EmailMessage,
     PermanentEmailError,
@@ -181,12 +182,17 @@ def test_resend_transient_errors(status, body):
         (401, "missing_api_key"),
         (403, "validation_error"),  # e.g. unverified domain
         (422, "missing_required_field"),
-        (409, "invalid_idempotent_request"),
     ],
 )
 def test_resend_permanent_errors(status, name):
     with pytest.raises(PermanentEmailError, match=name):
         resend_with(lambda request: httpx2.Response(status, json={"name": name, "message": "m"})).send(MESSAGE)
+
+
+def test_resend_key_used_with_another_body_means_already_accepted():
+    body = {"name": "invalid_idempotent_request", "message": "m"}
+    with pytest.raises(AlreadyAcceptedError):
+        resend_with(lambda request: httpx2.Response(409, json=body)).send(MESSAGE)
 
 
 def test_resend_network_failure_is_transient():

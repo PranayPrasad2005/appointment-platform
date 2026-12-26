@@ -23,8 +23,7 @@ def redis_client() -> redis.Redis:
     return _client
 
 
-def enqueue(queue: str, kind: str, payload: dict) -> str:
-    job_id = str(uuid.uuid4())
+def _job(kind: str, payload: dict, job_id: str) -> str:
     job = {
         "id": job_id,  # workers use it to skip a job they already completed
         "kind": kind,
@@ -32,5 +31,20 @@ def enqueue(queue: str, kind: str, payload: dict) -> str:
         "attempts": 0,
         "enqueued_at": datetime.now(UTC).isoformat(),
     }
-    redis_client().lpush(queue, json.dumps(job))
+    return json.dumps(job)
+
+
+def enqueue(queue: str, kind: str, payload: dict) -> str:
+    job_id = str(uuid.uuid4())
+    redis_client().lpush(queue, _job(kind, payload, job_id))
     return job_id
+
+
+def enqueue_all(queue: str, kind: str, jobs: list[tuple[uuid.UUID, dict]]) -> None:
+    """Push several (job id, payload) pairs in one command: all of them or none.
+
+    The caller chooses the ids, so pushing the same work again after a crash
+    gives the same ids, and the worker skips what it already did.
+    """
+    if jobs:
+        redis_client().lpush(queue, *(_job(kind, payload, str(job_id)) for job_id, payload in jobs))

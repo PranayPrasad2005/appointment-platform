@@ -11,17 +11,21 @@ import { zoneLabel } from "@/lib/public/zone";
 
 /**
  * "You're booked": what, when, with whom; the manage link (shown once: only
- * its hash is stored, so this is the customer's one copy); a calendar file.
+ * its hash is stored); a calendar file. An email is promised only if the
+ * customer typed an address and the business can send one.
  */
 export function Confirmation({
   slug,
   info,
   created,
+  email,
   onBookAnother,
 }: {
   slug: string;
   info: PublicInfo;
   created: PublicCreated;
+  /** What the customer typed a moment ago, or "". Never an address from the server. */
+  email: string;
   onBookAnother: () => void;
 }) {
   const tz = info.timezone;
@@ -81,7 +85,7 @@ export function Confirmation({
       <div className="flex flex-col gap-1">
         <h3 className="text-base font-medium text-ink">Your link to manage this booking</h3>
         <p className="text-sm text-ink-muted">
-          Keep it: it is the only way to see or cancel this booking online. Anyone with the link can cancel it.
+          Keep it to see or cancel this booking online. Anyone with the link can cancel it.
         </p>
         <input
           ref={linkBox}
@@ -104,10 +108,17 @@ export function Confirmation({
         </p>
       </div>
 
-      <Notice title="Confirmation messages are coming soon">
-        {info.name} can&rsquo;t send you a WhatsApp or email confirmation yet. Save the link above or add the booking to
-        your calendar.
-      </Notice>
+      {email && info.emails_customers ? (
+        <Notice title="A confirmation email is on its way">
+          We&rsquo;re sending it to <span className="font-medium break-all">{email}</span>, with a link to cancel. If it
+          does not arrive, the link above works too. WhatsApp confirmations are coming soon.
+        </Notice>
+      ) : (
+        <Notice title="Save the link above">
+          You won&rsquo;t get a confirmation by email. Save the link or add the booking to your calendar. WhatsApp
+          confirmations are coming soon.
+        </Notice>
+      )}
 
       <Button variant="ghost" onClick={onBookAnother} className="self-start">
         Book another appointment

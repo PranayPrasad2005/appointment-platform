@@ -128,7 +128,7 @@ Answers: 1) `FORCE ROW LEVEL SECURITY` applies policies to the table owner too, 
 # How Phase 3a works (booking engine backend)
 
 ## The idea in one paragraph
-A business sets up **staff**, the **services** each one performs, weekly **working hours** and **time off**. From those, `availability.py` works out the open **slots** for a service on given days, in the business's own timezone. A **booking** takes one slot for one staff member and one **customer**, who is recognised by phone number. Bookings come from the dashboard (logged-in users) or from a **public booking page** addressed by the business's slug, with no login. Every booking change also writes an **outbox event** in the same transaction; Phase 4 delivers those as emails and reminders.
+A business sets up **staff**, the **services** each one performs, weekly **working hours** and **time off**. From those, `availability.py` works out the open **slots** for a service on given days, in the business's own timezone. A **booking** takes one slot for one staff member and one **customer**, who is recognised by phone number. Bookings come from the dashboard (logged-in users) or from a **public booking page** addressed by the business's slug, with no login. Every booking change also writes an **outbox event** in the same transaction; Phase 4a delivers those as emails.
 
 ## The hard parts
 **Two people booking the same slot.** Checking "is it free?" and then inserting leaves a gap where a second request can slip in. So the database makes the final decision. `bookings_no_overlap` is an **exclusion constraint**: for one tenant and staff member, no two non-cancelled bookings may have overlapping `[start_at, blocks_until)` ranges. `blocks_until` is the end plus the service's buffer, so buffers are enforced too. When two transactions insert overlapping bookings at once, the second waits for the first. If the first commits, the second fails with an exclusion violation and the API answers `409 slot_taken`. Each insert runs in a SAVEPOINT, so when no staff member was asked for, a conflict just moves on to the next free one. Occasionally two losing inserts wait for each other in the constraint check instead, and PostgreSQL aborts one with a deadlock error (40P01). A 200-run stress test saw this in up to about 1% of raw inserts, and exactly one booking still won every race. So every booking creation runs through `run_booking_transaction`, which retries the whole transaction up to 3 times on 40P01 or 40001. The retry then sees the winner's booking and answers `409 slot_taken`, or books another free staff member. Each retry first waits a random 10-50 ms (times the attempt number), so requests aborted together do not retry together. After three aborts it gives up with `503 try_again` and `Retry-After: 1`.
@@ -229,7 +229,7 @@ The script adds a throwaway tenant to `platform_test`; the next test run recreat
 ## Decisions to remember
 - **Rescheduling is cancel + create in one transaction.** Phase 3a has no "move booking" operation, and `app_user` cannot change a booking's times or staff (only its status and cancellation columns). When rescheduling is added, it cancels the old booking and creates the new one inside a single `tenant_session`, so either both happen or neither does. The no-overlap constraint checks the new slot, and the old slot is freed only if the new one is booked. The Phase 6 agent needs this: a customer asking to "move my 3 pm to Friday" must never end up with no booking or with two.
 - **The manage page must not leak its token.** `manage_url` puts the token in the URL fragment (`#t=...`), which browsers never send to the server, and the page posts it in the request body. The Phase 3b manage page must also send `Referrer-Policy: no-referrer`, so the full URL never reaches another site.
-- **Phase 4 adds a cleanup job** for expired `idempotency_keys` and for used or expired `booking_links`. Until then they only accumulate; nothing reads them after they expire.
+- **Expired `idempotency_keys` and used or expired `booking_links`** are deleted by the daily cleanup (Phase 4a).
 - **Known limitation: a phone number is not proof of identity.** A public booking attaches to the existing customer with that phone number, without proof that the person booking owns it. Existing customer data is never returned or overwritten by the public API, which limits the harm. Phase 5 adds WhatsApp one-time-code verification.
 - **Snapshots, not references.** A booking copies the service's duration, buffer and price when it is made, so editing a service never moves or reprices existing bookings.
 - **Completed and no-show bookings keep blocking their time.** Only cancelled ones free it, so history stays consistent with the calendar.
@@ -570,7 +570,7 @@ Every server-side fetch reaches the API from the web server's address. The publi
 - **The booking attempt in sessionStorage holds personal details** (name, phone, email, note: the request body). That is why it is short-lived: written only when Confirm is pressed, deleted on success and by **Start over**, and deleted when read more than 30 minutes after it was saved. sessionStorage belongs to one tab and disappears when the tab closes; other sites cannot read it. The "access token only in memory" rule is about login sessions, which these pages do not have; the attempt has no value to an attacker beyond the details the customer just typed into the same page.
 - **Both pages are `noindex` for now.** Planned: a setting **"Allow search engines to list my booking page"**, default off, available only to businesses with a verified email (later perhaps only once they have real bookings, or after a review). Signup is open, so indexed pages would be an easy way to put spam or scam pages under our domain into search results.
 - **No Open Graph image yet.** WhatsApp shows the title and description; a generated image with the business name is a later nicety. Previews need a public address: WhatsApp's servers cannot fetch `localhost` or a LAN IP.
-- **Confirmation messages come later** (Phase 4 email, Phase 5 WhatsApp, from the `booking.created` outbox event). Until then the confirmation screen says so and makes the manage link and the calendar file prominent.
+- **The confirmation email** came with Phase 4a; WhatsApp follows in Phase 5. The screen promises an email only when the customer typed an address and the business can send one.
 - **Any available sends no `staff_id`**, so the API picks the least busy free person; a one-person service skips the question and also sends none.
 - **The phone is not parsed in the browser.** The API's `phonenumbers` with the business's country decides; the browser only shows the code. One rule, in one place.
 - **`useCountdown` and `useNow`** keep the page honest about time without reloads: the 429 countdown, and Cancel disappearing at the cutoff.
@@ -592,7 +592,7 @@ The backend tests prove the rules and the frontend tests prove the screens, each
 ## How a run works
 1. `npm run e2e` starts `scripts/e2e.mjs`. It calls `backend/scripts/e2e_database.py`, which drops and recreates `platform_e2e`, runs `roles.sql` and `alembic upgrade head` (so the migrations are tested too), and empties Redis database 14.
 2. It runs `next build` with `NEXT_PUBLIC_API_URL=http://localhost:8100`. That value is written into the built files, so the build must know it.
-3. `playwright test` starts the API (8100), the worker and the web app (3100) from `playwright.config.ts`, waits until each is ready, runs the tests one at a time and stops the servers.
+3. `playwright test` starts the API (8100), the worker, the publisher and the web app (3100) from `playwright.config.ts`, waits until each is ready, runs the tests one at a time and stops the servers.
 
 Locally and in CI (job `e2e`) this is the same command.
 
@@ -630,6 +630,7 @@ The server's HTML shows a form before React has attached `onSubmit` to it. On a 
 | 5. Business B opens business A's links (`isolation`) | Row-level security seen from the outside. A opens the same links first, so "not found" cannot just mean a wrong link. The test also searches every API response B received, because data can leak without being shown |
 | 6. A user with two businesses switches (`isolation`) | The query cache is the risk: the first business's rows are in memory when the second one opens. Again both the page and the responses are searched |
 | 7. An owner invites a colleague, who joins, is later removed, and creates their own business (`invite`) | Two people, two browsers, one email. The colleague must see their own booking and not the other one, get 403 from the API for owner actions, and be signed out by their next request after removal |
+| 8. A customer books with an email address, opens the link in the email and cancels (`booking-emails`) | The only test that crosses database, publisher, queue, worker and web app at once. Without the publisher everything else still passes, and nobody gets an email |
 
 ## What fails a test besides its own checks
 - **Any CSP violation**, through the browser's `securitypolicyviolation` event, and any uncaught exception. These can never be allowed.
@@ -722,7 +723,7 @@ Anyone can sign up, choose a business name, and have us email it to any address.
 
 ## Known limits
 - After a role change, a page that is already open keeps its old buttons until it is reloaded. The API applies the new role at once.
-- Accepted, revoked and expired invitations keep the email address. A cleanup job belongs to Phase 4, with the scheduler.
+- Accepted, revoked and expired invitations keep the email address for 30 days; then the daily cleanup deletes them (Phase 4a).
 - "Expired" is worked out when an invitation is read; the stored status follows when the row is next written.
 
 ## Check yourself
@@ -784,3 +785,106 @@ So `create_business` first locks the user's own row (`SELECT ... FOR NO KEY UPDA
 5. Why do we not set the timezone of a new business to Asia/Kolkata?
 
 Answers: 1) It comes only after the right password; a wrong one gets the same 401 as an unknown address. 2) At the lock on the person's own row in `users`. When the first commits, the second reads the list of businesses again, finds the name and answers 409. 3) The refresh cookie in the browser may be another person's: the business would be created in their account. 4) Someone with no business owned nothing when they logged in, so the name can only come from an earlier try whose answer was lost. Someone signed in simply chose a name they already use. 5) It would be wrong for some, and the setup step that asks would look done, so nobody would notice until bookings show the wrong hours.
+
+# How Phase 4a works (outbox publisher and booking emails)
+
+## The idea in one paragraph
+Since Phase 3a every booking change writes an event in its own transaction. Now something reads them. A **publisher** process takes each event to its **targets**: the customer's email and the owners' email today, n8n next. "Taking it" means putting a job in the email worker's queue. The worker looks at the booking again, decides whether the email is still right, makes the manage link and sends. Every step can crash, or run twice, without losing an email or sending two.
+
+## The path of one confirmation
+```
+POST /public/{slug}/bookings
+  one transaction: booking + outbox_events row + outbox_deliveries rows (email.customer, email.owners)
+publisher
+  outbox_claim()             "mine for 60 seconds", committed
+  LPUSH queue:email          job id = delivery id, payload = ids only
+  outbox_mark_delivered()
+email worker
+  one transaction: check booking, address, limit; store the link's hash; log "sending" + first_attempt_at
+  provider.send()            idempotency key = job id
+  email:done:<id>, log "sent", count towards the limit
+```
+
+## Files and what each one does
+| File | What it does | Why |
+| --- | --- | --- |
+| `alembic/versions/0014_outbox_deliveries.py` | `outbox_deliveries`, the publisher's and cleanup's functions, `bookings.contact_email` and `email_customer`, `tenants.owner_booking_emails`, `notification_log.first_attempt_at` | State per event **and** target. Drops `published_at`, which could only describe a whole event |
+| `infra/postgres/roles.sql` | Roles `outbox_relay` and `maintenance` | One may deliver, the other may delete; neither can do both, log in or read personal data |
+| `app/booking/outbox.py` | `targets_for`: who hears about an event | Written in the booking's transaction, so an event and its deliveries exist together |
+| `app/publisher/publisher.py` | Claim, deliver, retry, give up | Knows nothing about emails |
+| `app/publisher/targets.py` | What each target means | n8n becomes one more function here |
+| `app/publisher/cleanup.py` | The daily cleanup | See "Retention" |
+| `app/booking/emails.py` | Every rule about a booking email, and its text | One place that answers "why did they (not) get it?" |
+| `app/email/worker.py` | The new job kind `booking_email` | Sending, retrying and logging are shared with all other emails |
+| `app/names.py` | `safe_name` for any name | A service or a customer can be called "evil.com" too |
+| `dashboard/bookings/new/confirmation-email.tsx` | Shows where the confirmation goes; change it or switch it off | Staff see the address before they press Book |
+| `components/dashboard/email-notice.tsx` | "Your customers get no emails yet" | Otherwise an owner would never know |
+
+## Two publishers, and a crash
+`outbox_claim` selects due rows `FOR UPDATE SKIP LOCKED`: a second publisher passes over rows the first is taking, instead of waiting for them. Claiming moves `next_attempt_at` 60 seconds ahead. If the publisher dies, nobody has to notice: a minute later the row is simply due again.
+
+A slow publisher could come back after its minute and overwrite what the next one did. So each claim gets a new `claim_token`, and marking with an old one changes nothing.
+
+The attempt is counted at the claim, not at the failure. An event that kills the process every time would otherwise come back for ever. After 10 attempts (about 4 hours) a delivery is `dead`: an ERROR in the log, and a row to find.
+
+**Old events** have no delivery rows. There is nothing to claim, so they can never be sent. No date to compare, no flag to forget.
+
+## At most one email
+A crash after the provider accepted an email, but before we wrote that down, leads to a second attempt. Three things keep it from becoming a second email:
+1. **The same key.** The job id goes along as idempotency key, and the provider ignores a key it has seen.
+2. **The same body.** Resend refuses a known key with a *different* body. A random manage token would change the body, so the token is computed from the job id and `JWT_SECRET` (HMAC). It is as hard to guess as a random one, and again only its hash is stored.
+3. **A time limit.** Resend forgets keys after 24 hours. So `first_attempt_at` is committed *before* the provider is called, and 23 hours later we stop trying. An email that was never attempted has no such limit: after a long outage it still goes out, if the booking is upcoming.
+
+If a name was changed between two attempts, the body differs after all and Resend answers 409. We count that as sent. Its documentation does not say whether a *failed* first request also holds the key, so in a rare case nobody gets that email. We prefer none to two.
+
+## Who gets an email
+| Booking made | Customer's email goes to |
+| --- | --- |
+| On the public page | the address typed there; none typed, no email |
+| By staff | the address given for this booking, else the one on file; nothing if staff switched it off |
+
+A public booking attaches to whoever has that phone number, without proof. If it used the stored address, a stranger could make us write to someone, and might learn that we have their address. So the page never uses it, never mentions it, and answers the same either way.
+
+**No customer emails before an owner has confirmed their address.** Signup is open, and an unconfirmed account must not send mail to others through us. The public page gets only yes or no (`emails_customers`).
+
+**Owners** with a confirmed address hear about online bookings, and about cancellations of those or by a customer, unless the business switches it off. Whoever cancels a booking themselves is not told about it.
+
+Before every attempt the worker asks again: is the booking still in the status this email claims, still in the future, is this person still an owner? A customer who cancels at once gets only the cancellation.
+
+## Abuse
+Anyone can type anyone's address into a public form.
+- **10 customer emails a day per mailbox**, over all businesses. `+tags` and Gmail's dots are ignored, or one mailbox would have endless addresses. Only sent emails count.
+- **A cancellation by the business is always sent.** Otherwise a stranger could use up someone's limit, and that person would travel to an appointment that no longer exists.
+- **The text gives a stranger no voice:** no customer name, note or reason in the customer's email. Other names lose anything that could become a link. Subjects are fixed.
+
+## Retention
+| Data | Deleted | Why then |
+| --- | --- | --- |
+| `idempotency_keys` | on expiry, 24 hours after creation | Nothing reads them later |
+| `booking_links` | 7 days after use or expiry | Long enough to answer "my link does not work" |
+| `invitations` | 30 days after they were accepted, revoked or expired | They hold an email address |
+| `notification_log` | after 90 days | Also addresses; answers "did they get it?" for a season |
+| `outbox_events` and deliveries | after 30 days; 90 if one is dead; never while one is pending | Dead ones need time to be looked at |
+
+The periods are inside the database functions. The app can say "clean up now", but even a compromised app cannot say "delete everything newer than yesterday".
+
+## Decisions to remember
+- **"Delivered" means the email queue has it.** Whether the email was sent is in `notification_log`, whose `job_id` is the delivery's id (for owners, derived from it).
+- **The queue holds ids only.** Addresses and links are looked up at the last moment, so a job waiting in Redis has nothing personal in it.
+- **Each owner is a job of their own,** so one bad address does not repeat the other owners' emails.
+- **`JWT_SECRET` also protects emailed manage links.** Changing it does not break links already sent (their hashes are stored), but an email retried across the change gets a different body.
+
+## Known limits
+- A cancellation in the instant between the last check and the send cannot be caught. The customer then gets a confirmation and, seconds later, the cancellation.
+- Business cancellations ignore the limit, so someone with a confirmed account could book and cancel in their own dashboard to send mail to one address. Every booking needs a free slot, and all of it is in `notification_log`. A limit per business would close this.
+- Bounces and spam complaints are not handled yet (design.md asks for it before launch).
+- Nothing retries a dead delivery by itself, and there is no screen for them yet: see SETUP.md 9i for the query.
+
+## Check yourself
+1. The publisher dies after putting the job in Redis but before marking it delivered. What happens, and why is there only one email?
+2. Why is the manage token in an email computed instead of random?
+3. Why does the 23-hour clock start at the first attempt and not at the event?
+4. A customer books without an email, but with a phone number on file. Why do we not use the address we have?
+5. Why can the cleanup's retention period not be a parameter?
+
+Answers: 1) After a minute the delivery is due again and a second job with the same id is queued. The worker finds that id done and skips it. 2) A retry must send exactly the same body, or the provider refuses the key. 3) Only an attempt can have reached the provider; without one, there is no first email to duplicate. 4) Nobody has shown that the phone number is theirs, so we would be mailing a stranger's address on someone's word. 5) Whoever controls the app could then delete live data in every business.

@@ -78,6 +78,22 @@ describe("SettingsScreen", () => {
     expect(screen.getByText(/sees a “not found” page/)).toBeInTheDocument();
   });
 
+  it("switches the owners' emails off", async () => {
+    const { calls } = renderDashboard(<SettingsScreen />, {
+      routes: { ...routes, "PATCH /booking-settings": () => json(200, { ...SETTINGS, owner_booking_emails: false }) },
+    });
+    await userEvent.click(await screen.findByRole("switch", { name: "Email owners about online bookings" }));
+    await userEvent.click(screen.getByRole("button", { name: "Save settings" }));
+    await waitFor(() => expect(calls.find((call) => call.route === "PATCH /booking-settings")?.body).toEqual({ owner_booking_emails: false }));
+  });
+
+  it("warns that customers get no emails yet", async () => {
+    renderDashboard(<SettingsScreen />, {
+      routes: { ...routes, "GET /booking-settings": () => json(200, { ...SETTINGS, can_email_customers: false }) },
+    });
+    expect(await screen.findByText("Your customers get no emails yet")).toBeInTheDocument();
+  });
+
   it("asks before changing the timezone and explains what moves", async () => {
     const { calls } = renderDashboard(<SettingsScreen />, {
       routes: { ...routes, "PATCH /booking-settings": () => json(200, { ...SETTINGS, timezone: "Europe/London" }) },

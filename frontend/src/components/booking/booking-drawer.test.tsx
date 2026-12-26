@@ -35,6 +35,17 @@ describe("BookingDrawer", () => {
     expect(within(drawer).getByRole("button", { name: "Cancel booking" })).toBeInTheDocument();
   });
 
+  it("shows the address given for this booking, or that its emails are off", async () => {
+    show(bookingAt(120, { contact_email: "other@example.com" }));
+    expect(await screen.findByText("other@example.com")).toBeInTheDocument();
+    expect(screen.queryByText("Off for this booking")).not.toBeInTheDocument();
+  });
+
+  it("says when the customer's emails are off", async () => {
+    show(bookingAt(120, { email_customer: false }));
+    expect(await screen.findByText("Off for this booking")).toBeInTheDocument();
+  });
+
   it("cancels with a reason after confirming", async () => {
     const booking = bookingAt(120);
     const { calls } = show(booking, "owner", {

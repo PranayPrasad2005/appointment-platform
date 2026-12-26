@@ -45,6 +45,8 @@ export const SETTINGS = {
   cancel_cutoff_minutes: 1440,
   slot_interval_minutes: 15,
   public_booking_enabled: true,
+  owner_booking_emails: true,
+  can_email_customers: true,
 };
 
 export const OPTIONS = {

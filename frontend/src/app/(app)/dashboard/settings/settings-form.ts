@@ -31,6 +31,7 @@ export const settingsSchema = z
       .refine((hours) => Number.isInteger(hours * 4), "Use steps of 15 minutes (0.25 hours)."),
     slotInterval: z.enum(SLOT_INTERVALS.map(String) as [string, ...string[]]),
     publicBooking: z.boolean(),
+    ownerEmails: z.boolean(),
   })
   .superRefine((values, ctx) => {
     const lead = toMinutes(values.leadValue, values.leadUnit as TimeUnit);
@@ -66,6 +67,7 @@ export function toForm(settings: BookingSettings): SettingsValues {
     cutoffHours: settings.cancel_cutoff_minutes / 60,
     slotInterval: String(settings.slot_interval_minutes),
     publicBooking: settings.public_booking_enabled,
+    ownerEmails: settings.owner_booking_emails,
   };
 }
 
@@ -79,6 +81,7 @@ export function toPatch(values: SettingsValues, current: BookingSettings): Booki
     cancel_cutoff_minutes: toMinutes(values.cutoffHours, "hours"),
     slot_interval_minutes: Number(values.slotInterval) as (typeof SLOT_INTERVALS)[number],
     public_booking_enabled: values.publicBooking,
+    owner_booking_emails: values.ownerEmails,
   };
   const patch: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(next)) {
@@ -96,6 +99,7 @@ export const SERVER_FIELDS: Record<string, keyof SettingsValues> = {
   cancel_cutoff_minutes: "cutoffHours",
   slot_interval_minutes: "slotInterval",
   public_booking_enabled: "publicBooking",
+  owner_booking_emails: "ownerEmails",
 };
 
 /** The API's combination errors (checked against stored values too), on the fields concerned. */

@@ -10,13 +10,16 @@ How a job moves (all Redis keys):
   queue:email:dead        jobs that will not be retried: permanent errors, bad jobs, or 5 failed attempts.
   email:done:<job id>     marks a job as handled (kept 7 days), so a job delivered twice runs once.
 
-Job kinds: "email" (render a template and send it) and "password_reset_requested"
+Job kinds: "email" (render a template and send it), "booking_email" (check the
+booking again, then render and send; see booking/emails.py) and "password_reset_requested"
 (look up the address; for an account, create a reset token and queue a
 reset_password email; for no account, do nothing).
   lock:email-worker       held by the one running worker (see WorkerLock).
 
 The job id is also sent to the provider as an idempotency key, which covers the
-gap between "provider accepted it" and "worker marked it done".
+gap between "provider accepted it" and "worker marked it done". Providers forget
+keys after 24 hours, so a booking email also records its first attempt before
+the provider is called, and is not tried again 23 hours after that.
 
 Every outcome (sent, retrying, dead) is recorded, under RLS like everything
 else: in auth_email_log as the user the email concerns (payload "user_id"), or
@@ -40,10 +43,18 @@ import redis
 from sqlalchemy import text
 
 from ..auth import service as auth_service
+from ..booking import emails as booking_emails
 from ..db import tenant_session, user_session
 from ..queue import EMAIL_QUEUE, redis_client
-from .jobs import PASSWORD_RESET_REQUESTED, queue_reset_email
-from .providers import EmailMessage, EmailProvider, PermanentEmailError, TransientEmailError, provider_from_settings
+from .jobs import BOOKING_EMAIL, PASSWORD_RESET_REQUESTED, queue_reset_email
+from .providers import (
+    AlreadyAcceptedError,
+    EmailMessage,
+    EmailProvider,
+    PermanentEmailError,
+    TransientEmailError,
+    provider_from_settings,
+)
 from .render import TemplateError, render
 
 log = logging.getLogger(__name__)
@@ -215,6 +226,8 @@ class EmailWorker:
             return self._dead({}, f"malformed job: {exc!r}")
         if kind == PASSWORD_RESET_REQUESTED:
             return self._reset_requested(raw)
+        if kind == BOOKING_EMAIL:
+            return self._booking_email(raw)
         return self._send_email(raw)
 
     def _reset_requested(self, raw: str) -> str:
@@ -244,12 +257,46 @@ class EmailWorker:
         log.info("password reset request %s handled", job_id)
         return outcome
 
+    def _booking_email(self, raw: str) -> str:
+        """Decide now whether the email is still right, then send it like any other."""
+        try:
+            job = json.loads(raw)
+            request = booking_emails.EmailRequest.from_job(job)
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            return self._dead({}, f"malformed job: {exc!r}")
+        done = DONE_PREFIX + job["id"]
+        if self.r.exists(done):
+            log.info("booking email %s already handled, skipping", job["id"])
+            return "skipped"
+        try:
+            with tenant_session(request.tenant_id) as s:
+                decision = booking_emails.prepare(s, request, datetime.fromtimestamp(self.clock(), UTC))
+        except Exception as exc:  # database trouble: nothing was sent, try again
+            log.exception("could not prepare booking email %s", job["id"])
+            return self._retry_or_dead(job, repr(exc))
+
+        if isinstance(decision, booking_emails.Skip):
+            log.info("booking email %s not sent: %s", job["id"], decision.reason)
+            if decision.to:
+                named = _with_recipient(job, decision.template, decision.to)
+                self._record(_job_owner(job), named, "skipped", job.get("attempts", 0), error=decision.reason)
+            self.r.set(done, "skipped", ex=DONE_TTL)
+            return "skipped"
+        named = _with_recipient(job, decision.template, decision.to)
+        if isinstance(decision, booking_emails.TooLate):
+            return self._dead(named, decision.reason)
+        # The transaction above has committed: the link works and the attempt is on record.
+        outcome = self._deliver(job, named, decision.context)
+        if outcome == "sent":
+            booking_emails.count_sent(decision)
+        return outcome
+
     def _send_email(self, raw: str) -> str:
         try:
             job = json.loads(raw)
             job_id = job["id"]
             payload = job["payload"]
-            template, to, context = payload["template"], payload["to"], payload["context"]
+            _, _, context = payload["template"], payload["to"], payload["context"]  # all three must be there
             owner = _job_owner(job)
             if owner is None:
                 raise ValueError("no user_id or tenant_id")
@@ -259,41 +306,50 @@ class EmailWorker:
         if self.r.exists(DONE_PREFIX + job_id):
             log.info("email job %s already sent, skipping", job_id)
             return "skipped"
+        return self._deliver(job, job, context)
 
+    def _deliver(self, job: dict, named: dict, context: dict) -> str:
+        """Render, send and record. `job` is what a retry puts back in the queue; `named` is the
+        same job with its template and address, for the logs (one and the same for "email" jobs)."""
+        job_id, template, to = job["id"], named["payload"]["template"], named["payload"]["to"]
         try:
             rendered = render(template, context)
         except TemplateError as exc:
-            return self._dead(job, str(exc))
+            return self._dead(named, str(exc))
 
         message = EmailMessage(
             to=to, subject=rendered.subject, text=rendered.text, html=rendered.html, idempotency_key=job_id
         )
         try:
             provider_id = self.provider.send(message)
+        except AlreadyAcceptedError as exc:
+            log.warning("email job %s was accepted on an earlier attempt: %s", job_id, exc)
+            provider_id = None
         except PermanentEmailError as exc:
-            return self._dead(job, str(exc))
+            return self._dead(named, str(exc))
         except TransientEmailError as exc:
-            return self._retry_or_dead(job, str(exc))
+            return self._retry_or_dead(job, str(exc), named)
         except Exception as exc:  # a bug or an unexpected failure: retry, then dead-letter
             log.exception("unexpected error sending email job %s", job_id)
-            return self._retry_or_dead(job, repr(exc))
+            return self._retry_or_dead(job, repr(exc), named)
 
-        self.r.set(DONE_PREFIX + job_id, provider_id, ex=DONE_TTL)
+        self.r.set(DONE_PREFIX + job_id, provider_id or "accepted earlier", ex=DONE_TTL)
         log.info("sent email job %s (%s) via %s as %s", job_id, template, self.provider.name, provider_id)
-        self._record(owner, job, "sent", job.get("attempts", 0) + 1, provider_message_id=provider_id)
+        self._record(_job_owner(job), named, "sent", job.get("attempts", 0) + 1, provider_message_id=provider_id)
         return "sent"
 
-    def _retry_or_dead(self, job: dict, error: str) -> str:
+    def _retry_or_dead(self, job: dict, error: str, named: dict | None = None) -> str:
+        named = named or job
         attempts = job.get("attempts", 0) + 1
         if attempts >= MAX_ATTEMPTS:
-            return self._dead({**job, "attempts": attempts}, error)
+            return self._dead({**named, "attempts": attempts}, error)
         job = {**job, "attempts": attempts, "last_error": error}
         due = self.clock() + backoff_seconds(attempts, self.jitter)
         self.r.zadd(DELAYED, {json.dumps(job): due})
         log.warning("email job %s failed (attempt %d), retrying at %.0f: %s", job["id"], attempts, due, error)
         owner = _job_owner(job)
         if owner is not None:  # reset requests name an address, not a user
-            self._record(owner, job, "retrying", attempts, error=error)
+            self._record(owner, named, "retrying", attempts, error=error)
         return "retry"
 
     def _dead(self, job: dict, error: str) -> str:
@@ -326,6 +382,8 @@ class EmailWorker:
         error: str | None = None,
     ) -> None:
         """Upsert this job's row in its owner's log. A failure here never blocks sending."""
+        if "to" not in job["payload"]:
+            return  # a booking email that failed before anyone knew its address
         column, owner_id = owner
         by_tenant = column == "tenant_id"
         table = "notification_log" if by_tenant else "auth_email_log"
@@ -365,6 +423,10 @@ class EmailWorker:
                 )
         except Exception:
             log.exception("could not record email job %s in %s", job.get("id"), table)
+
+
+def _with_recipient(job: dict, template: str, to: str) -> dict:
+    return {**job, "payload": {**job["payload"], "template": template, "to": to}}
 
 
 def _job_owner(job: dict) -> tuple[str, uuid.UUID] | None:

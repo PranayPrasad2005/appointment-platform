@@ -1,4 +1,4 @@
-# Setup on your own machine (Phases 1, 2, 3a, 3b steps 1 to 6, 4a and 4b-1)
+# Setup on your own machine (Phases 1, 2, 3a, 3b steps 1 to 6, and 4)
 
 Goal: run PostgreSQL and Redis in Docker, run the API and the email worker on your computer, try signup, login and password reset, set up a business and take a booking through the public booking API, run the Hourloom web app and set the business up in its dashboard, and run the tests.
 
@@ -607,7 +607,7 @@ docker compose exec -T postgres psql -U owner -d platform -c "UPDATE outbox_deli
 **Checks:** the same as in 9g.
 
 ## 9j. Automatic emails (Phase 4b-1)
-Reminders, review requests, missed-visit emails and the owners' daily summary. In Phase 4b-2, n8n asks for them; until then you do, with PowerShell calls in its place.
+Reminders, review requests, missed-visit emails and the owners' daily summary. n8n asks for them (9k). Here you do it by hand, with PowerShell calls in its place, which shows every rule without waiting.
 
 **First, bring an existing local database up to date.** Stop the API, the worker and the publisher (Ctrl+C), and open a terminal in the project folder.
 
@@ -826,14 +826,173 @@ Refusals that may still change (`too_early`, `quiet_hours`, a switch that is off
 
 **Checks:** the same as in 9g.
 
+## 9k. n8n sends the automatic emails (Phase 4b-2)
+In 9j you asked for each email. Now n8n does, every few minutes. n8n and the internal API run in Docker; the API, the worker, the publisher and the web app stay on Windows, and both sides use the same local database.
+
+All commands run in the project folder, except where a step says `cd backend`.
+
+**1. The migration.** Stop the worker and the publisher (Ctrl+C), then:
+```
+cd backend
+.venv\Scripts\Activate.ps1
+pip install -r requirements-dev.txt
+alembic upgrade head
+cd ..
+```
+Expected: `Running upgrade 0015 -> 0016`.
+
+**2. Two settings for the alarms**, in `backend\.env`: who gets them, and no waiting time after a start, so that you can see the second alarm soon. On a server leave the second one out; the default is 20 minutes, which gives n8n time after a full restart.
+```
+Add-Content -Encoding ascii backend\.env "`r`nOPERATOR_EMAIL=operator@example.com`r`nSILENCE_ALARM_GRACE_MINUTES=0"
+```
+Start the worker (7) and the publisher (7b) again, each in its own terminal, so that they read them.
+
+**3. The settings of the containers.** The internal API in Docker reads `.env` in the project folder, n8n reads `infra\n8n\.env`:
+```
+if (-not (Test-Path .env)) { Copy-Item .env.example .env }
+if (-not (Test-Path infra\n8n\.env)) {
+    $key = python -c "import secrets; print(secrets.token_hex(32))"
+    Set-Content -Encoding ascii infra\n8n\.env "N8N_ENCRYPTION_KEY=$key"
+    Remove-Variable key
+}
+```
+Expected: no output. The second file holds one secret: the key with which n8n encrypts the credential it stores. The key is not shown.
+
+**Back the key up now, away from the n8n backups of step 11.** Open the file (`notepad infra\n8n\.env`) and copy the line into your password manager. Whoever has both the backup and the key has the credential. If you lose the key, the stored credential is lost: you then start with an empty n8n and repeat steps 4 to 7. Never change it for an n8n that has run before: n8n then refuses to start (`Mismatching encryption keys`).
+
+**4. Start.** The first time, this downloads n8n (about 1 GB):
+```
+docker compose up -d --build --wait internal-api n8n n8n-editor
+docker compose ps --format "{{.Service}} {{.Status}}"
+```
+Expected: `internal-api`, `n8n (healthy)` and `n8n-editor`, next to `postgres` and `redis`. n8n needs about half a minute.
+
+**5. What can n8n reach?** This runs inside its container and tries your databases, the API, your computer and the internet:
+```
+$addresses = "postgres:5432", "redis:6379" | ForEach-Object {
+    $name, $port = $_ -split ":"
+    $networks = (docker inspect (docker compose ps -q $name) | ConvertFrom-Json).NetworkSettings.Networks
+    $networks.PSObject.Properties | ForEach-Object { "$($_.Value.IPAddress):$port" }
+}
+Get-Content infra\n8n\isolation.mjs | docker compose exec -T n8n node --input-type=module - $addresses
+```
+Expected: `ok` on every line: `internal-api:8001 ANSWERS`, and everything else `has no address here` or `cannot be reached`. A `FAIL` means n8n can reach something it should not: stop it (`docker compose stop n8n`) and look at `networks` in `docker-compose.yml`.
+
+**6. The owner account.** Open http://localhost:5678. The first visit asks for an email address, a name and a password: this account exists only in your n8n, and the address is not checked. Skip any questions that follow. Do this right away: until then, whoever opens the page first becomes the owner. (The page is reachable from your computer only.)
+
+**7. The credential.** This makes a service credential (as in 9j) and stores it in n8n, without showing it. If you made one in 9j, use `rotate` instead of `create`:
+```
+cd backend
+python -m app.automation.credential create | ..\infra\n8n\credential.ps1
+cd ..
+```
+Expected: `This token is given only once. Store it now.` (it was: in n8n), then `The credential 'internal-api' is stored in n8n.` If Windows says that running scripts is disabled, run `Set-ExecutionPolicy -Scope Process RemoteSigned` in this terminal and repeat with `rotate`.
+
+Look at it in n8n: **Credentials** > **internal-api**. "Allowed HTTP Request Domains" is `Specific Domains`, `internal-api`: n8n sends the token nowhere else.
+
+**8. The workflows.**
+```
+.\infra\n8n\import.ps1
+```
+Expected: `Imported 6 workflows.`, six lines `Published ...`, `Done.` It takes about half a minute. In n8n, **Workflows** now lists six, all published:
+
+| Workflow | Runs |
+| --- | --- |
+| Automation: reminders | every 5 minutes |
+| Automation: review requests, missed visits, daily summaries | every 15 minutes |
+| Automation: send due messages | when one of those four calls it: it does the work |
+| Automation: tell the operator | when one of those four fails |
+
+The minutes count from the moment of publishing, so the first reminder run comes 5 minutes later.
+
+When you open a workflow, n8n may show a "Production Checklist". Close it: errors are reported already, and MCP access stays off.
+
+**9. Watch a run.** Make a reminder due: in the terminal of 9j, with its functions (its "Prepare the calls" block):
+```
+$j = New-Visit "Kiran" "+919812345605" "kiran@example.com"
+Set-Visit $j "23 hours"
+```
+Within 5 minutes the worker's terminal shows "Reminder: your booking is coming up" to `kiran@example.com`. In n8n, open **Automation: send due messages** > **Executions** and select the newest one: the green path shows the due list, one round for the visit, and the answer `accepted`.
+
+Every run is listed there, for 7 days. Nearly all of them find nothing to do.
+
+**10. Break it, and see both alarms.**
+
+*The first alarm: a workflow fails.* Take away the function behind the reminders' due list, so that the internal API answers with an error:
+```
+docker compose exec -T postgres psql -U owner -d platform -c "REVOKE EXECUTE ON FUNCTION automation_due_reminders(integer, uuid) FROM app_user"
+```
+Expected: `REVOKE`. At its next run (within 5 minutes), n8n tries three times and gives up. The worker's terminal shows "An automatic email workflow failed" to `operator@example.com`, with the ids of the workflow and the run, and a link to it. The next failures within an hour send nothing. Repair it:
+```
+docker compose exec -T postgres psql -U owner -d platform -c "GRANT EXECUTE ON FUNCTION automation_due_reminders(integer, uuid) TO app_user"
+```
+Expected: `GRANT`.
+
+*The second alarm: n8n is gone.* Wait for one good run after the repair. Then stop n8n, and move the last poll back in time instead of waiting for half an hour:
+```
+docker compose stop n8n
+docker compose exec -T postgres psql -U owner -d platform -c "UPDATE automation_polls SET last_ok_at = now() - interval '31 minutes' WHERE kind = 'reminder'"
+```
+Expected: `UPDATE 1` (`UPDATE 0` means there has been no run yet). Within a minute the worker shows "Automatic emails have stopped", once. Start n8n again:
+```
+docker compose start n8n
+```
+After its next reminder run, within about 5 minutes: "Automatic emails are running again".
+
+Two things to know about these alarms:
+- A **wrong or expired credential** cannot raise the first alarm, because the report itself is refused too. The second one tells you, after 30 minutes (60 for the three slower kinds).
+- With the usual 20 minutes of `SILENCE_ALARM_GRACE_MINUTES`, a publisher that restarts again and again before that never raises the second alarm. And if the database, Redis, the publisher, the worker or the email provider is down, neither alarm arrives. That needs monitoring from outside (Phase 8).
+
+**11. Stop, restart, back up, restore**
+
+*Stop and restart.* `docker compose stop n8n` and `docker compose start n8n`. Published workflows continue by themselves; runs missed meanwhile are skipped, and the next one finds everything that is still due. Never use `docker compose down -v`: `-v` deletes the data of n8n, and of PostgreSQL too.
+
+*Back up.* n8n keeps everything in one SQLite file. A copy made while n8n writes to it can be broken, so stop it first:
+```
+$folder = "$HOME\n8n-backup"
+New-Item -ItemType Directory -Force $folder | Out-Null
+$name = "n8n-$(Get-Date -Format yyyy-MM-dd-HHmm).tgz"
+docker compose stop n8n
+docker compose run --rm --no-deps -v "${folder}:/backup" --entrypoint tar n8n --exclude=./config -czf /backup/$name -C /home/node/.n8n .
+docker compose start n8n
+Get-ChildItem $folder
+```
+Expected: the new file, about 1 MB or less. `--exclude=./config` matters: n8n writes its encryption key into that file, and a backup must not contain the key that opens it. n8n makes the file again from `infra\n8n\.env`.
+
+*Restore.* This replaces everything in n8n. `infra\n8n\.env` must hold the key from the time of the backup:
+```
+docker compose stop n8n
+docker compose run --rm --no-deps -v "${folder}:/backup:ro" --entrypoint sh n8n -c "find /home/node/.n8n -mindepth 1 -delete && tar -xzf /backup/$name -C /home/node/.n8n"
+docker compose start n8n
+```
+Then sign in: your account, the credential, the workflows and their history are back.
+
+**12. Change a workflow.** Change it in the editor, then bring it into Git:
+```
+.\infra\n8n\export.ps1
+git diff infra/n8n/workflows
+```
+Expected: `wrote ...` six times, and only your change in the diff. The script removes what n8n adds, and refuses other node types, other addresses and anything that looks like a secret; CI does the same. After pulling somebody else's change, run `import.ps1`: it overwrites what is in the editor.
+
+**13. A new n8n version.** Stay on `3.x`, on the version that https://hub.docker.com/r/n8nio/n8n/tags shows as `stable`, and read https://docs.n8n.io/changelog first. An upgrade changes n8n's database, and an older n8n cannot read it any more: the way back is the backup.
+1. Back up (step 11).
+2. In `docker-compose.yml`, change both the version and the digest. `docker buildx imagetools inspect n8nio/n8n:3.x.y` prints the digest.
+3. `python infra\n8n\check\run.py`: the new version, with our workflows, against a throwaway copy of the backend. About two and a half minutes, and it touches neither your database nor your n8n. Expected: `all good`.
+4. `docker compose up -d --wait n8n`, then look at the next run.
+
+**Afterwards**, take `SILENCE_ALARM_GRACE_MINUTES=0` out of `backend\.env`. To stop n8n for a longer time, `docker compose stop n8n internal-api`; you get one "Automatic emails have stopped" and no more until it runs again.
+
+**Checks:** the same as in 9g, and `python infra\n8n\check\run.py`.
+
 ## 10. Run everything in Docker instead
+First make `infra\n8n\.env` as in 9k, step 3. Then:
 ```
 Copy-Item .env.example .env
 docker compose up -d --build
 docker compose run --rm api alembic upgrade head
 docker compose logs -f email-worker outbox-publisher
 ```
-This runs the API on port 8000, the email worker, the outbox publisher and the internal API in containers. The internal API has no port on your computer (see "Keeping the internal API internal"). Its credential: `$token = docker compose run --rm -T api python -m app.automation.credential create`. Emails appear in the `email-worker` logs.
+This runs the API on port 8000, the email worker, the outbox publisher, the internal API and n8n in containers. The internal API has no port on your computer (see "Keeping the internal API internal"). Its credential: `docker compose run --rm -T api python -m app.automation.credential create | .\infra\n8n\credential.ps1`, after the owner account (9k, step 6). Emails appear in the `email-worker` logs.
 
 ## 11. Sending real email (staging and production)
 In `.env` (or the server's environment):
@@ -842,6 +1001,7 @@ ENVIRONMENT=production
 JWT_SECRET=<python -c "import secrets; print(secrets.token_urlsafe(48))">
 UNSUBSCRIBE_SECRET=<another one, made the same way>
 API_PUBLIC_URL=https://api.yourdomain.com
+OPERATOR_EMAIL=you@yourdomain.com
 EMAIL_PROVIDER=resend
 RESEND_API_KEY=re_...
 EMAIL_FROM=Your Business <no-reply@mail.yourdomain.com>
@@ -850,7 +1010,7 @@ CORS_ORIGINS=["https://app.yourdomain.com"]
 ```
 `CORS_ORIGINS` lists the web app's exact origin (scheme, host and port; no path, no trailing slash). Without it, browsers block the web app's calls to the API. `*` is refused at startup.
 
-Verify the sending domain in Resend first (SPF and DKIM records); until then Resend refuses with a 403, and the worker dead-letters the email. The app refuses to start outside development with the default `JWT_SECRET` or `UNSUBSCRIBE_SECRET`, with an `API_PUBLIC_URL` that is not https, with `EMAIL_PROVIDER=console`, or with `resend` and no key.
+Verify the sending domain in Resend first (SPF and DKIM records); until then Resend refuses with a 403, and the worker dead-letters the email. The app refuses to start outside development with the default `JWT_SECRET` or `UNSUBSCRIBE_SECRET`, without an `OPERATOR_EMAIL` (who hears when the automatic emails stop), with an `API_PUBLIC_URL` that is not https, with `EMAIL_PROVIDER=console`, or with `resend` and no key.
 
 **Keep click tracking off in Resend** (Domains > your domain > the **Configuration** tab > tracking metrics; it is off by default, leave it so). With it on, Resend rewrites every link in our HTML emails to point to a tracking address and forwards the click. Verify, reset, invitation and manage links carry a secret token after the `#`, which browsers never send to any server. A rewritten link contains the whole original address, token included, so the tokens would sit in the tracking service's links and logs, and anyone with access to those could reset a password or cancel a booking. Check it by sending yourself a password reset: hover over the link, and it must start with your own `APP_BASE_URL`. Leave open tracking off too; it adds a tracking image we do not need.
 
@@ -867,7 +1027,7 @@ Check: `GET /health/ready` returns `"rate_limiting": "ok"`. It returns `"degrade
 
 ## Keeping the internal API internal (production)
 The internal API (port 8001) can ask for emails in every business, so only n8n may reach it. Three locks, from the outside in:
-1. **No way in from the internet.** In `docker-compose.yml`, `internal-api` has no `ports`, so only containers on the same private network can connect, as `http://internal-api:8001`. Never add `ports` to it. Without Docker, start it with `--host 127.0.0.1`, never `0.0.0.0`.
+1. **No way in from the internet.** In `docker-compose.yml`, `internal-api` has no `ports`, so only containers on its networks can connect, as `http://internal-api:8001`. Never add `ports` to it. Without Docker, start it with `--host 127.0.0.1`, never `0.0.0.0`.
 2. **The proxy does not know it.** Caddy forwards only to `api:8000`, which does not contain these addresses.
 3. **The service credential.** Rotate it when someone who knew it leaves (step 9j).
 
@@ -909,6 +1069,12 @@ curl.exe -s -o NUL -w "%{http_code}`n" https://api.yourdomain.com/internal/autom
 ```
 Expected: `404` and `False`. A `401` means the proxy forwards to the internal API: fix that before anything else.
 
+**The n8n editor on a server.** Whoever controls the editor can send emails for every business. It listens on the server's own `127.0.0.1:5678` only: never put it into the Caddyfile, and never change `ports` of `n8n-editor`. Reach it through an SSH tunnel from your computer:
+```
+ssh -L 5678:127.0.0.1:5678 you@your-server
+```
+Then open http://localhost:5678; the links in the alarm emails work too. Make the owner account through the tunnel right after the first start, with a long password, and switch on two-factor authentication in n8n's personal settings. Check it from outside: `(Test-NetConnection api.yourdomain.com -Port 5678 -WarningAction SilentlyContinue).TcpTestSucceeded` must be `False`. Run the isolation check (9k, step 5) on the server too. The server needs Docker 28 or newer, which knows isolated networks.
+
 **One-click unsubscribing** works in Gmail and other mail apps only if the email's DKIM signature covers both `List-Unsubscribe` headers. Before launch, send yourself a review request through Resend, open "Show original", and look for `list-unsubscribe` and `list-unsubscribe-post` in the `h=` part of `DKIM-Signature`.
 
 ## Put your changes in Git
@@ -917,11 +1083,20 @@ git add -A
 git commit -m "Describe the change"
 git push
 ```
-`.env` is ignored by Git on purpose: real secrets must never be committed. You don't need a `.env` for steps 3–9; the defaults point at localhost.
+`.env` is ignored by Git on purpose: real secrets must never be committed. Steps 3 to 9i work without one, because the defaults point at localhost.
 
 ## Common problems
 | Symptom | Cause and fix |
 | --- | --- |
+| `env file ...\.env not found` from Docker Compose | `.env` in the project folder or `infra\n8n\.env` is missing: 9k, step 3 |
+| `OPERATOR_EMAIL must be set outside development` | New in Phase 4b-2: who hears when the automatic emails stop. Add it to the environment (step 11) |
+| n8n does not start: `Mismatching encryption keys` | `infra\n8n\.env` has another key than the one n8n started with first. Put the old one back, from your password manager |
+| n8n asks for a new account although you had one | Its volume is new or empty (`down -v`, another project folder). Restore the backup, or repeat 9k from step 6 |
+| `n8n did not import ...` or `did not store the credential` | n8n is still starting, or has no owner account yet: 9k, steps 4 and 6 |
+| Runs fail with `status 401` | The credential in n8n expired or was revoked: `python -m app.automation.credential rotate \| ..\infra\n8n\credential.ps1` in `backend` |
+| A node says `Credential with ID "autoInternalApi1" does not exist` | The credential was made by hand. Use `credential.ps1`: it gives it the id that the workflows name |
+| http://localhost:5678 does not open | `docker compose ps`: `n8n-editor` must run and `n8n` be healthy. If another program uses port 5678, stop that one |
+| "Automatic emails have stopped", but n8n runs | It cannot read the due lists: look at **Executions** in n8n (`status 401`: the credential; `status 0`: `internal-api` is down) |
 | `role automation is missing: run infra/postgres/roles.sql` | Your database is older than Phase 4b-1; run the `roles.sql` commands at the start of step 5, then `alembic upgrade head` again |
 | `UNSUBSCRIBE_SECRET must be set outside development`, or `API_PUBLIC_URL must be this API's public https:// address` | New in Phase 4b-1; add both to the environment (step 11) |
 | `401 invalid service credential` from port 8001 | `$n8n` is empty or old, or the credential expired or was revoked: `python -m app.automation.credential list`, then `rotate --overlap-hours 0` (step 9j) |

@@ -7,15 +7,16 @@ not fail over "this customer has no email address". Every call is logged.
 import logging
 import uuid
 from datetime import date
-from typing import Literal
+from typing import Annotated, Literal
 
+import redis
 from fastapi import APIRouter, Depends, HTTPException, Query, status
-from pydantic import BaseModel, ConfigDict, model_validator
+from pydantic import BaseModel, ConfigDict, StringConstraints, model_validator
 
 from ..booking.deps import utc_now
 from ..booking.errors import NotFound
 from ..db import scoped_session, tenant_session
-from . import rules, service
+from . import alarms, rules, service
 from .credential import service_credential
 
 log = logging.getLogger(__name__)
@@ -60,6 +61,20 @@ class MessageOut(BaseModel):
     message_id: uuid.UUID | None
 
 
+class AlertIn(BaseModel):
+    """A failed run of a workflow. Ids only: an error text could hold anything."""
+
+    model_config = ConfigDict(extra="forbid")
+    kind: Kind
+    workflow_id: Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9_-]{1,36}$")]
+    # n8n has none when the trigger itself failed.
+    execution_id: Annotated[str, StringConstraints(pattern=r"^[0-9]{1,20}$")] | None = None
+
+
+class AlertOut(BaseModel):
+    status: Literal["queued", "limited"]
+
+
 @router.get("/due/{kind}")
 def due(
     kind: Kind,
@@ -69,9 +84,11 @@ def due(
 ) -> DuePage:
     with scoped_session() as s:
         rows = service.due(s, kind, limit, after)
-    items = [DueItem(kind=kind, **r._mapping) for r in rows]
+        items = [DueItem(kind=kind, **r._mapping) for r in rows]
+        more = len(items) == limit
+        if not more:  # the whole list has been read: what the dead man's switch waits for
+            alarms.record_poll(s, kind)
     log.info("credential %s: %d due for %s", credential, len(items), kind)
-    more = len(items) == limit
     return DuePage(items=items, next=(items[-1].booking_id or items[-1].tenant_id) if more else None)
 
 
@@ -91,3 +108,19 @@ def send(body: MessageIn, credential: uuid.UUID = Depends(service_credential)) -
         credential, body.kind, body.tenant_id, subject, answer.status, answer.reason or answer.message_id,
     )
     return MessageOut(status=answer.status, reason=answer.reason, message_id=answer.message_id)
+
+
+@router.post("/alerts")
+def alert(body: AlertIn, credential: uuid.UUID = Depends(service_credential)) -> AlertOut:
+    """n8n's error workflow: tell the operator, at most once an hour per workflow."""
+    try:
+        queued = alarms.workflow_failed(body.kind, body.workflow_id, body.execution_id)
+    except redis.RedisError:
+        log.exception("alert for workflow %s not queued", body.workflow_id)
+        raise HTTPException(status.HTTP_503_SERVICE_UNAVAILABLE, detail="queue unavailable") from None
+    answer = "queued" if queued else "limited"
+    log.warning(
+        "credential %s: workflow %s (%s) failed, execution %s: alert %s",
+        credential, body.workflow_id, body.kind, body.execution_id, answer,
+    )
+    return AlertOut(status=answer)

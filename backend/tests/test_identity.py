@@ -201,7 +201,7 @@ NARROW_ROLES = {
             "cleanup_outbox_events",
         },
     ),
-    "automation": (  # migration 0015
+    "automation": (  # migrations 0015 and 0016
         "automation",
         {
             "automation_due_reminders",
@@ -209,6 +209,10 @@ NARROW_ROLES = {
             "automation_due_no_shows",
             "automation_due_summaries",
             "automation_check_credential",
+            "automation_record_poll",  # migration 0016
+            "automation_raise_alarms",
+            "automation_pending_alarms",
+            "automation_alarm_queued",
         },
     ),
 }

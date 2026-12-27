@@ -1,0 +1,9 @@
+Subject: Automatic emails are running again
+
+Hello,
+
+n8n is asking for these kinds of automatic email again:
+
+$kinds
+
+Reminders and follow-ups that are still due go out by themselves. A reminder is not sent less than 2 hours before the visit, nor a daily summary after 12:00.

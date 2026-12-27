@@ -1,0 +1,12 @@
+<!DOCTYPE html>
+<html>
+<body style="font-family: sans-serif; line-height: 1.5;">
+  <p>Hello,</p>
+  <p>An n8n workflow ended with an error. Emails it could not send stay due, and the next run tries them again.</p>
+  <p>Kind: $kind<br>
+  Workflow: $workflow_id<br>
+  Execution: $execution_id</p>
+  <p>Open it in n8n (on a server, start the SSH tunnel first):<br><a href="$execution_url">$execution_url</a></p>
+  <p>For the next hour, more failures of this workflow send no email.</p>
+</body>
+</html>

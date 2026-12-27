@@ -18,7 +18,8 @@ publisher every time still ends as dead.
 After MAX_ATTEMPTS a delivery is dead: an ERROR in the log, and the row stays
 with status 'dead' and its last error. Nothing retries it by itself.
 
-The same loop runs the daily cleanup (cleanup.py).
+The same loop runs the daily cleanup (cleanup.py) and, once a minute, the dead
+man's switch of the automation (automation/alarms.py).
 """
 import logging
 import random
@@ -31,6 +32,7 @@ import redis
 from sqlalchemy import text
 from sqlalchemy.exc import SQLAlchemyError
 
+from ..automation.alarms import Watch
 from ..db import scoped_session
 from . import cleanup
 from .targets import TARGETS, Delivery
@@ -126,7 +128,9 @@ class Publisher:
             signal.signal(signal.SIGINT, self.stop)
             signal.signal(signal.SIGTERM, self.stop)
         log.info("outbox publisher started")
+        watch = Watch()
         while not self._stopping:
+            watch.check_if_due()  # first: a long queue must not keep it from looking
             try:
                 claimed = self.run_once()
                 if claimed < BATCH:

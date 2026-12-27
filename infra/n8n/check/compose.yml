@@ -4,9 +4,10 @@
 #   docker compose -p n8n-check -f docker-compose.yml -f infra/n8n/check/compose.yml ...
 #
 # run.py does that. Nothing here publishes a port, and the databases live in memory.
+# "env_file: !reset []" stands in each service, not in x-backend: Compose 2.38 (GitHub's
+# runners) ignores the tag when it comes in through "<<".
 x-backend: &backend
   image: n8n-check-backend
-  env_file: !reset []
   restart: "no"
   environment: &settings
     ENVIRONMENT: test
@@ -32,11 +33,15 @@ services:
     command: ["redis-server", "--save", ""]
   api:
     <<: *backend
+    env_file: !reset []
     ports: !reset []
-  email-worker: *backend
+  email-worker:
+    <<: *backend
+    env_file: !reset []
   # Looks for silence every 2 seconds instead of every 60.
   outbox-publisher:
     <<: *backend
+    env_file: !reset []
     command:
       - python
       - -c
@@ -48,6 +53,7 @@ services:
   # Stands in for internal-api: passes every request on, counts it, and injects the faults.
   internal-api:
     <<: *backend
+    env_file: !reset []
     command: ["python", "/check/gate.py"]
     volumes: ["./infra/n8n/check:/check:ro"]
     depends_on: !override [backend-internal]

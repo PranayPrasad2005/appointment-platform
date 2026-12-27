@@ -1,0 +1,68 @@
+# On top of docker-compose.yml: the same n8n, next to a throwaway copy of the backend.
+# Always with its own project name, so its containers, networks and volumes are its own:
+#
+#   docker compose -p n8n-check -f docker-compose.yml -f infra/n8n/check/compose.yml ...
+#
+# run.py does that. Nothing here publishes a port, and the databases live in memory.
+x-backend: &backend
+  image: n8n-check-backend
+  env_file: !reset []
+  restart: "no"
+  environment: &settings
+    ENVIRONMENT: test
+    EMAIL_PROVIDER: test
+    DATABASE_URL: postgresql+psycopg://app_user:app_password@postgres:5432/platform
+    MIGRATE_DATABASE_URL: postgresql+psycopg://owner:owner_password@postgres:5432/platform
+    REDIS_URL: redis://redis:6379/14
+    JWT_SECRET: only-for-the-throwaway-check-0123456789
+    UNSUBSCRIBE_SECRET: only-for-the-throwaway-check-9876543210
+    API_PUBLIC_URL: http://localhost:8000
+    OPERATOR_EMAIL: operator@check.example
+    SILENCE_ALARM_GRACE_MINUTES: "0"
+services:
+  postgres:
+    ports: !reset []
+    volumes: !override
+      - ./infra/postgres/roles.sql:/docker-entrypoint-initdb.d/01-roles.sql:ro
+    tmpfs: [/var/lib/postgresql/data]
+    command: ["postgres", "-c", "fsync=off"]
+    healthcheck: {interval: 1s}
+  redis:
+    ports: !reset []
+    command: ["redis-server", "--save", ""]
+  api:
+    <<: *backend
+    ports: !reset []
+  email-worker: *backend
+  # Looks for silence every 2 seconds instead of every 60.
+  outbox-publisher:
+    <<: *backend
+    command:
+      - python
+      - -c
+      - "from app.automation import alarms; alarms.CHECK_EVERY = 2; from app.publisher.publisher import main; main()"
+  # The real internal API, under another name: n8n finds the gate at internal-api:8001.
+  backend-internal:
+    <<: *backend
+    command: ["uvicorn", "app.internal_main:app", "--host", "0.0.0.0", "--port", "8001"]
+  # Stands in for internal-api: passes every request on, counts it, and injects the faults.
+  internal-api:
+    <<: *backend
+    command: ["python", "/check/gate.py"]
+    volumes: ["./infra/n8n/check:/check:ro"]
+    depends_on: !override [backend-internal]
+  n8n:
+    env_file: !reset []
+    environment:
+      N8N_ENCRYPTION_KEY: only-for-the-throwaway-check
+      # An owner without the setup screen. The hash is of a random password nobody kept.
+      N8N_INSTANCE_OWNER_MANAGED_BY_ENV: "true"
+      N8N_INSTANCE_OWNER_EMAIL: owner@check.example
+      N8N_INSTANCE_OWNER_FIRST_NAME: Check
+      N8N_INSTANCE_OWNER_LAST_NAME: Check
+      N8N_INSTANCE_OWNER_PASSWORD_HASH: "$$2a$$10$$ug0PqdimZaqCedAQUrnb8.54FUzX5f3Rh/61uR2aBgFf3b/pyIemC"
+    healthcheck: {interval: 1s, retries: 90}
+    restart: "no"
+  n8n-editor:
+    ports: !reset []
+    restart: "no"

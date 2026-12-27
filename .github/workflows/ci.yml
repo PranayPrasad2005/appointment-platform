@@ -157,6 +157,28 @@ jobs:
           retention-days: 7
           if-no-files-found: ignore
 
+  # The pinned n8n with the committed workflows, against our real internal API: the one
+  # test of what the two expect of each other. It starts everything itself, in Docker.
+  n8n:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v7
+        with:
+          python-version: "3.12"
+      - run: python infra/n8n/check/run.py
+      # The containers' output and the requests n8n made. Throwaway accounts and keys only.
+      - uses: actions/upload-artifact@v7
+        if: failure()
+        with:
+          name: n8n-failure
+          path: |
+            n8n-check.log
+            n8n-check.json
+          retention-days: 7
+          if-no-files-found: ignore
+
   # The frontend's API types are generated from the backend's OpenAPI schema.
   # Regenerate both files and fail if they differ from the committed ones:
   # run `npm run api:types` in frontend/ after changing the API.

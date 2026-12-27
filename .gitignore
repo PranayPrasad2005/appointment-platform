@@ -5,3 +5,6 @@ __pycache__/
 .venv/
 venv/
 .vs/
+# Output of a failed infra/n8n/check/run.py
+n8n-check.log
+n8n-check.json

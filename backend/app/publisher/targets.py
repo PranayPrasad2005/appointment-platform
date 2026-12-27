@@ -10,9 +10,10 @@ import uuid
 from collections.abc import Callable
 from dataclasses import dataclass
 
+from ..automation import service as automation
 from ..booking import emails, outbox
 from ..db import tenant_session
-from ..email.jobs import BOOKING_EMAIL
+from ..email.jobs import AUTOMATION_EMAIL, BOOKING_EMAIL
 from ..queue import EMAIL_QUEUE, enqueue_all
 
 
@@ -49,7 +50,16 @@ def email_owners(delivery: Delivery) -> None:
     _queue([_request(delivery, uuid.uuid5(delivery.id, str(owner)), emails.OWNER, owner) for owner in owners])
 
 
+def email_automation(delivery: Delivery) -> None:
+    """An accepted automated message (aggregate_id). Job ids come from the message's id, which is
+    as unique as the delivery's: a message has exactly one event."""
+    with tenant_session(delivery.tenant_id) as s:
+        requests = automation.jobs_for(s, delivery.tenant_id, delivery.aggregate_id)
+    enqueue_all(EMAIL_QUEUE, AUTOMATION_EMAIL, [(r.id, r.payload()) for r in requests])
+
+
 TARGETS: dict[str, Callable[[Delivery], None]] = {
     outbox.EMAIL_CUSTOMER: email_customer,
     outbox.EMAIL_OWNERS: email_owners,
+    outbox.EMAIL_AUTOMATION: email_automation,
 }

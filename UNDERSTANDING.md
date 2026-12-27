@@ -812,7 +812,7 @@ email worker
 | `infra/postgres/roles.sql` | Roles `outbox_relay` and `maintenance` | One may deliver, the other may delete; neither can do both, log in or read personal data |
 | `app/booking/outbox.py` | `targets_for`: who hears about an event | Written in the booking's transaction, so an event and its deliveries exist together |
 | `app/publisher/publisher.py` | Claim, deliver, retry, give up | Knows nothing about emails |
-| `app/publisher/targets.py` | What each target means | n8n becomes one more function here |
+| `app/publisher/targets.py` | What each target means | Phase 4b-1 added the automatic emails as one more function here |
 | `app/publisher/cleanup.py` | The daily cleanup | See "Retention" |
 | `app/booking/emails.py` | Every rule about a booking email, and its text | One place that answers "why did they (not) get it?" |
 | `app/email/worker.py` | The new job kind `booking_email` | Sending, retrying and logging are shared with all other emails |
@@ -888,3 +888,98 @@ The periods are inside the database functions. The app can say "clean up now", b
 5. Why can the cleanup's retention period not be a parameter?
 
 Answers: 1) After a minute the delivery is due again and a second job with the same id is queued. The worker finds that id done and skips it. 2) A retry must send exactly the same body, or the provider refuses the key. 3) Only an attempt can have reached the provider; without one, there is no first email to duplicate. 4) Nobody has shown that the phone number is theirs, so we would be mailing a stranger's address on someone's word. 5) Whoever controls the app could then delete live data in every business.
+
+# How Phase 4b-1 works (the automation backend)
+
+## The idea in one paragraph
+Phase 4a sends an email when a booking *changes*. A reminder or a review request is due at a *time*, so something has to keep looking at the clock. In 4b-2 that is n8n. It knows only two calls: "what is due?" and "please send this one". Whether an email may go out, to whom, and what it says is decided here, every time. If n8n asks twice, too early, or for nonsense, nobody gets a wrong email.
+
+## The path of one reminder
+```
+n8n (now: you, SETUP.md 9j)
+  GET  /internal/automation/due/reminder     ids only, from every business
+  POST /internal/automation/messages         one item, sent back as it came
+internal API, one transaction
+  lock the booking; an answer stored already? return it
+  check every rule (rules.py)
+  automated_messages row + outbox event
+publisher (4a)       puts a job with ids only in the email queue
+email worker (4a)    locks the booking, checks every rule AGAIN, commits attempted_at, sends
+```
+
+## Files and what each one does
+| File | What it does | Why |
+| --- | --- | --- |
+| `alembic/versions/0015_automation.py` | The new tables and settings, the due lists, `follow_up_due_at` and `follow_up_allowed_at` | The due lists and the rules share the time functions, so they cannot disagree about "9 in the morning" |
+| `infra/postgres/roles.sql` | Role `automation` | Looks across all businesses, but can read only ids, times, statuses and switches |
+| `app/internal_main.py` | The internal API, a program of its own on port 8001 | The public API does not contain these addresses, so a proxy mistake cannot expose them |
+| `app/automation/routes.py` | The two calls | Thin; logs every call with ids only |
+| `app/automation/credential.py` | Checks the credential; the command that makes one | n8n is not a user, so it gets no user's token |
+| `app/automation/rules.py` | Every rule, and the reason codes | One place that answers "why did they (not) get it?" |
+| `app/automation/service.py` | Answers one request, once | See "One answer per message" |
+| `app/automation/emails.py` | What the worker does before each attempt; the previews | Shares recipient, limits and manage link with `booking/emails.py` |
+| `app/automation/unsubscribe.py`, `unsubscribe_routes.py` | The signed token, the page's calls, one-click | See "Unsubscribing" |
+| `app/access_log.py` | Blanks `?t=` in uvicorn's log | The one token that has to be in a URL |
+| `settings/email-preview.tsx`, `settings-screen.tsx` | "Automatic emails" with previews | Owners see what goes out in their name |
+| `src/app/unsubscribe/` | The public page | No session code, like the booking pages |
+
+## When each email goes out
+| Email | When | Not sent if |
+| --- | --- | --- |
+| Reminder | 24 hours before | booked less than 24 hours ahead; less than 2 hours left |
+| Review request | 2 hours after the visit was **marked** completed | no review link; this customer was asked in the last 90 days |
+| Missed visit | 9 in the morning after it was **marked** a no-show | the customer has an upcoming booking |
+| Daily summary | 8 in the morning, at the latest before 12 | both numbers are 0 |
+
+All times are the business's. The two follow-ups never go out between 21:00 and 09:00, and only for visits that ended in the last 7 days and were marked after the switch was turned on. So turning it on never sends a pile of old emails.
+
+They count from the *mark*, not from the visit, so there is always time to correct a wrong mark.
+
+**Everyone is asked for a review alike.** The 90 days are the only selection. Asking only happy customers is misleading, and review sites forbid it.
+
+## One answer per message
+A unique constraint allows one `automated_messages` row per booking and kind, and one per business and day for summaries. The first request writes it; every later one reads it. Twenty at once queue up at the booking's row lock, and all get the same answer.
+
+Some refusals can never change: no address, unsubscribed, booked too late. These are **final** and stored too, or n8n would ask about every phone-only booking at every poll. Others describe the moment (`too_early`, `quiet_hours`, a switch): nothing is stored, and the next request is judged afresh.
+
+## Two things at the same moment
+- **Two visits of one customer**, both completed: each request locks a different booking, so both could see "not asked yet". That is why a review request also locks the *customer*. The second one waits, then finds the first.
+- **Correcting an outcome while its email goes out.** Both lock the booking. If the correction is first, the worker sees `no_show` and drops the review request. If the worker is first, it commits `attempted_at` before sending, and the correction gets `follow_up_sent`. Nobody gets "How was your visit?" and "We missed you" for one visit.
+
+## Checked twice
+Between "accepted" and "sent", minutes or hours may pass: a retry, Redis down, a full queue. So the worker runs the same rules before every attempt. Unsubscribed meanwhile, or booked again? Dropped. Quiet hours by now? The job waits until 09:00, and that does not count as a failed attempt.
+
+## The service credential
+A random token; only its SHA-256 is stored, as with refresh tokens. The app cannot read that table: it may ask one function "is this hash valid?". It cannot make a credential either; the command does that as the database's owner. So whoever takes over the app still cannot give themselves a lasting key.
+
+`rotate` lets the old one work for 24 more hours, so you can change it in n8n without a gap.
+
+## Unsubscribing
+The token says which business and which mailbox (as a hash), signed with `UNSUBSCRIBE_SECRET`. It works for ever, as such a link must, and can do nothing but stop these emails.
+
+- **The link in the text** opens our page with the token after `#`. Opening it changes nothing, because mail scanners open every link. The button does it.
+- **One-click** is the button Gmail shows next to the sender. The provider posts to exactly the address in the header, and nothing after a `#` is ever sent. So here the token has to be in the query, and we keep it out of the logs instead.
+- **No limit per IP on one-click.** Gmail posts for millions of people from a few addresses. The limit is per token, counts completed ones only, and then answers 200 without doing the work again.
+
+Reminders and confirmations carry no such link: they are about a booking the person made.
+
+## Decisions to remember
+- **n8n decides nothing.** The due list is a hint; `rules.py` is the judge.
+- **`UNSUBSCRIBE_SECRET` is not `JWT_SECRET`.** You can change the second after an incident without breaking the links in every email already sent.
+- **The review link is stored as a browser reads it.** `https://gооgle.com` with Cyrillic letters becomes `xn--ggle-55da.com`, and the preview names that website.
+- **`review_requests_since` moves only when the switch really changes.** Saving other settings, or "on" when it is on already, must not forget the visits in between.
+
+## Known limits
+- The review link is any https address the owner enters. A dishonest owner could point it at a bad site. It needs a confirmed owner, and the email shows the whole address.
+- One-click needs a DKIM signature that covers both headers. Check it on a real email before launch (SETUP.md, "Keeping the internal API internal").
+- A message that was accepted and then dropped is not made again for that booking, even if the reason goes away.
+- "One customer" means one customer record, so a person with two phone numbers can be asked twice.
+
+## Check yourself
+1. Why is a refusal like `no_email_address` stored, but `quiet_hours` not?
+2. The booking's row is locked. Why does a review request lock the customer as well?
+3. Why does the worker check all the rules again, minutes after the internal API did?
+4. Why may the one-click address have its token in the query, when the manage link may not?
+5. What would go wrong if the internal API were part of the public one, with the proxy blocking `/internal`?
+
+Answers: 1) The first will not change, and asking again at every poll is wasted; the second is over in the morning. 2) Two bookings of one customer are two different rows, so locking bookings alone lets both pass the 90-day check. 3) A lot can change in between: the customer unsubscribes or books again, or it is night by now. 4) The standard makes the provider post to that exact address, and it can only stop some emails; a manage link can cancel a booking. 5) Nothing, until someone edits the proxy. Then every business's automation hangs on the credential alone.

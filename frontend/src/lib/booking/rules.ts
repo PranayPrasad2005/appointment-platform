@@ -1,8 +1,9 @@
 /**
  * What may be done with a booking, mirroring the API's rules (Phase 3a):
  * - cancel: any confirmed booking, at any time (the cutoff binds customers only);
- * - completed / no-show: a confirmed booking that has started; both are final.
- * Hiding a button is a courtesy; the API refuses anything else (409 invalid_transition).
+ * - completed / no-show: a confirmed booking that has started. Owners and managers
+ *   may switch one to the other until a follow-up email about it was sent.
+ * Hiding a button is a courtesy; the API refuses anything else (409).
  */
 import type { Booking } from "../api/types";
 
@@ -14,6 +15,13 @@ export function canCancel(booking: Pick<Booking, "status">): boolean {
 
 export function canMark(booking: Timed, now: Date): boolean {
   return booking.status === "confirmed" && new Date(booking.start_at).getTime() <= now.getTime();
+}
+
+/** The other outcome, if this person may still switch to it (4b-1); null if not. */
+export function otherOutcome(booking: Pick<Booking, "status" | "follow_up_sent">, canManage: boolean): "completed" | "no_show" | null {
+  if (!canManage || booking.follow_up_sent) return null;
+  if (booking.status === "completed") return "no_show";
+  return booking.status === "no_show" ? "completed" : null;
 }
 
 /** Confirmed and already over: the front desk should say whether the customer came. */

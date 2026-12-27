@@ -85,7 +85,7 @@ def test_no_endpoint_edits_the_name_without_the_rule(api, member):
     assert api.patch("/booking-settings", json={"name": "evil.com"}, headers=m.headers).status_code == 422
     schemas = json.dumps(api.get("/openapi.json").json()["components"]["schemas"])
     inputs = re.findall(r'"business_name"', schemas)
-    assert len(inputs) == 4  # SignupIn and InvitationLookupOut, each in properties and required
+    assert len(inputs) == 6  # SignupIn, InvitationLookupOut and UnsubscribeOut (output only), each in properties and required
 
 
 def test_the_invitation_email_defuses_an_old_name(email_jobs):

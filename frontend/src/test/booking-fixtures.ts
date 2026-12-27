@@ -59,6 +59,8 @@ export function bookingAt(minutesFromNow: number, overrides: Partial<Booking> = 
     cancelled_by: null,
     cancelled_by_user_id: null,
     cancel_reason: null,
+    status_changed_at: null,
+    follow_up_sent: false,
     ...overrides,
   };
 }

@@ -3,8 +3,9 @@ from fastapi.middleware.cors import CORSMiddleware
 from fastapi.responses import JSONResponse
 from sqlalchemy import text
 
-from . import ratelimit
+from . import access_log, ratelimit
 from .auth.routes import router as auth_router
+from .automation.unsubscribe_routes import router as unsubscribe_router
 from .booking.customer_routes import router as customer_router
 from .booking.errors import BookingError
 from .booking.public_routes import router as public_booking_router
@@ -15,6 +16,9 @@ from .db import engine
 from .ratelimit import RateLimited
 from .team.routes import router as team_router
 
+access_log.hide_tokens()
+
+# The internal API for n8n is not here on purpose: see internal_main.py.
 app = FastAPI(title="Appointment Platform API", version="0.1.0")
 # The web app runs on its own origin (localhost:3000 in development). Only the
 # origins in settings may call with credentials, which the refresh cookie needs;
@@ -34,6 +38,7 @@ app.include_router(customer_router)
 app.include_router(booking_router)
 app.include_router(public_booking_router)
 app.include_router(team_router)
+app.include_router(unsubscribe_router)
 
 
 @app.exception_handler(BookingError)

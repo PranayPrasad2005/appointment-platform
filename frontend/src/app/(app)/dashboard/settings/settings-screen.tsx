@@ -20,7 +20,7 @@ import { LoadingBlock } from "@/components/ui/skeleton";
 import { Switch } from "@/components/ui/switch";
 import { useToast } from "@/components/ui/toast";
 import { userMessage } from "@/lib/api/errors";
-import { useBookingOptions, useBookingSettings, useUpdateSettings } from "@/lib/api/hooks/settings";
+import { useBookingOptions, useBookingSettings, useUpdateSettings, type AutomationKind } from "@/lib/api/hooks/settings";
 import type { BookingOptions, BookingSettings } from "@/lib/api/types";
 import { applyServerErrors } from "@/lib/forms/server-errors";
 import { formatDateTime } from "@/lib/format/datetime";
@@ -28,6 +28,7 @@ import { countryName, countryOptions, timezoneOptions } from "@/lib/format/place
 import { cn } from "@/lib/cn";
 import { useCan, useMe } from "@/lib/session/me";
 
+import { EmailPreview, type PreviewRequest } from "./email-preview";
 import {
   SERVER_CODES,
   SERVER_FIELDS,
@@ -37,6 +38,24 @@ import {
   toPatch,
   type SettingsValues,
 } from "./settings-form";
+
+/** The emails that go out by themselves, in the order a customer would get them. */
+const AUTOMATIC_EMAILS: { kind: AutomationKind; name: "reminderEmails" | "reviewEmails" | "noShowEmails" | "summaryEmails"; label: string; hint: string }[] = [
+  { kind: "reminder", name: "reminderEmails", label: "Remind customers", hint: "The day before a booking, 24 hours ahead." },
+  {
+    kind: "review_request",
+    name: "reviewEmails",
+    label: "Ask for a review",
+    hint: "2 hours after you mark a visit completed. Every customer is asked alike, at most once in 90 days.",
+  },
+  {
+    kind: "no_show",
+    name: "noShowEmails",
+    label: "Write after a missed visit",
+    hint: "The morning after you mark a no-show, unless the customer has booked again.",
+  },
+  { kind: "daily_summary", name: "summaryEmails", label: "Daily summary for owners", hint: "At 8 in the morning: how many bookings today, and how many visits are not marked yet." },
+];
 
 export function SettingsScreen() {
   const settings = useBookingSettings();
@@ -72,6 +91,8 @@ function SettingsForm({ settings, options, readOnly }: { settings: BookingSettin
   const toast = useToast();
   const update = useUpdateSettings();
   const [confirmTimezone, setConfirmTimezone] = useState<SettingsValues | null>(null);
+
+  const [preview, setPreview] = useState<PreviewRequest | null>(null);
 
   const form = useForm<SettingsValues>({
     resolver: zodResolver(settingsSchema),
@@ -112,6 +133,12 @@ function SettingsForm({ settings, options, readOnly }: { settings: BookingSettin
       setConfirmTimezone(null);
       applyServerErrors(form, error, SERVER_CODES, SERVER_FIELDS);
     }
+  }
+
+  async function openPreview(kind: AutomationKind) {
+    // A link with a mistake in it gets its message in the form, not in the preview.
+    if (kind === "review_request" && !(await form.trigger("reviewLink")) && form.getValues("reviewLink")) return;
+    setPreview({ kind, reviewLink: form.getValues("reviewLink").trim() });
   }
 
   const submit = handleSubmit((values) => {
@@ -294,6 +321,44 @@ function SettingsForm({ settings, options, readOnly }: { settings: BookingSettin
             )}
           </FormField>
         </Section>
+
+        <Section
+          id="automatic"
+          title="Automatic emails"
+          description="Sent for you at the right time. Review requests and missed-visit emails are never sent between 9 at night and 9 in the morning, and customers can unsubscribe from them."
+        >
+          {AUTOMATIC_EMAILS.map(({ kind, name, label, hint }) => (
+            <div key={kind} className="flex flex-col gap-2">
+              <div className="flex items-start justify-between gap-2">
+                <FormField label={label} hint={hint} error={errors[name]?.message}>
+                  {(control_) => (
+                    <Controller
+                      control={control}
+                      name={name}
+                      render={({ field }) => (
+                        <Switch {...control_} ref={field.ref} checked={field.value} onCheckedChange={field.onChange} disabled={readOnly} />
+                      )}
+                    />
+                  )}
+                </FormField>
+                {!readOnly && (
+                  <Button variant="secondary" size="sm" aria-label={`Preview: ${label}`} onClick={() => void openPreview(kind)}>
+                    Preview
+                  </Button>
+                )}
+              </div>
+              {kind === "review_request" && (
+                <FormField
+                  label="Review link"
+                  hint="Where customers can review you, e.g. your Google review link. Customers see the full address."
+                  error={errors.reviewLink?.message}
+                >
+                  {(control_) => <Input {...control_} type="url" inputMode="url" placeholder="https://" {...register("reviewLink")} />}
+                </FormField>
+              )}
+            </div>
+          ))}
+        </Section>
       </fieldset>
 
       {!readOnly && (
@@ -311,6 +376,8 @@ function SettingsForm({ settings, options, readOnly }: { settings: BookingSettin
           </div>
         </div>
       )}
+
+      <EmailPreview request={preview} onClose={() => setPreview(null)} />
 
       <ConfirmDialog
         open={confirmTimezone !== null}

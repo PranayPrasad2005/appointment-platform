@@ -15,7 +15,7 @@ from sqlalchemy.orm import Session
 
 from .currencies import currency_for_country
 from .customers import can_email_customers
-from .errors import BookingError, CancelCutoffBeyondHorizon, CurrencyRequired, EmptyBookingWindow, InvalidInput, NotFound
+from .errors import BookingError, CancelCutoffBeyondHorizon, CurrencyRequired, EmptyBookingWindow, InvalidInput, NotFound, ReviewLinkRequired
 from .schemas import (
     BookingSettingsOut,
     ExceptionIn,
@@ -30,7 +30,10 @@ from .schemas import (
 SETTINGS_COLUMNS = (
     "timezone", "country_code", "min_lead_minutes", "booking_horizon_days",
     "cancel_cutoff_minutes", "slot_interval_minutes", "public_booking_enabled", "owner_booking_emails",
+    "reminder_emails", "daily_summary_emails", "review_link",
 )
+# Switches stored as "on since": bookings marked before that moment get no email.
+SINCE_COLUMNS = {"review_request_emails": "review_requests_since", "no_show_emails": "no_show_emails_since"}
 STAFF_COLUMNS = ("name", "active", "user_id")
 SERVICE_COLUMNS = ("name", "duration_minutes", "buffer_minutes", "price_minor", "currency", "active")
 
@@ -50,12 +53,31 @@ def _update(s: Session, table: str, allowed: tuple[str, ...], changes: dict, whe
 # --- settings -------------------------------------------------------------------------
 
 def get_settings(s: Session) -> BookingSettingsOut:
-    row = s.execute(text(f"SELECT {', '.join(SETTINGS_COLUMNS)} FROM tenants")).one()
+    switches = ", ".join(f"{column} IS NOT NULL AS {field}" for field, column in SINCE_COLUMNS.items())
+    row = s.execute(text(f"SELECT {', '.join(SETTINGS_COLUMNS)}, {switches} FROM tenants")).one()
     return BookingSettingsOut(**row._mapping, can_email_customers=can_email_customers(s))
 
 
+def _set_since(s: Session, switches: dict[str, bool]) -> None:
+    """Only a real change moves the time: "on" when already on keeps the moment it was switched on."""
+    for field, on in switches.items():
+        column = SINCE_COLUMNS[field]
+        value = f"coalesce({column}, now())" if on else "NULL"
+        s.execute(text(f"UPDATE tenants SET {column} = {value} WHERE id = app_current_tenant()"))
+
+
 def update_settings(s: Session, changes: dict) -> BookingSettingsOut:
+    # One settings change at a time, so the check below cannot be undone by another request.
+    s.execute(text("SELECT 1 FROM tenants WHERE id = app_current_tenant() FOR NO KEY UPDATE"))
+    before = get_settings(s)
+    if changes.get("review_request_emails", before.review_request_emails) and not changes.get(
+        "review_link", before.review_link
+    ):
+        raise ReviewLinkRequired
+    # Switch off first and on last: the database wants a link for as long as it is on.
+    _set_since(s, {f: on for f, on in changes.items() if f in SINCE_COLUMNS and not on})
     _update(s, "tenants", SETTINGS_COLUMNS, changes, "id = app_current_tenant()", {})
+    _set_since(s, {f: on for f, on in changes.items() if f in SINCE_COLUMNS and on})
     settings = get_settings(s)
     # Combinations are checked on the row after the UPDATE, so a PATCH that sends one
     # field is compared with the stored others; raising rolls the UPDATE back. Each

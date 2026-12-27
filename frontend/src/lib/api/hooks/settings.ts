@@ -40,6 +40,19 @@ export function useDefaultCurrency(): { currency: string | null; isPending: bool
   return { currency, isPending: false };
 }
 
+export type AutomationKind = "reminder" | "review_request" | "no_show" | "daily_summary";
+
+/** An automatic email as it would look now. `reviewLink` may be one that is not saved yet. */
+export function useEmailPreview(kind: AutomationKind, reviewLink: string) {
+  const me = useMe();
+  const query = kind === "review_request" && reviewLink ? { review_link: reviewLink } : {};
+  return useQuery({
+    queryKey: tenantKey(me.tenant.id, "email-preview", kind, query),
+    queryFn: () => unwrap(api.GET("/booking-settings/automations/{kind}/preview", { params: { path: { kind }, query } })),
+    staleTime: 0,
+  });
+}
+
 export function useUpdateSettings() {
   const me = useMe();
   const queryClient = useQueryClient();

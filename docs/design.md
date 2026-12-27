@@ -154,7 +154,7 @@ PostgreSQL is the source of truth; n8n reacts to events the app publishes and ca
 **Delivery targets**
 
 - Internal workers (email, WhatsApp send, agent tasks) through the Redis queue.
-- n8n through signed webhooks (HMAC signature and timestamp, rejected if older than a few minutes).
+- n8n through signed webhooks (HMAC signature and timestamp, rejected if older than a few minutes), if a workflow ever needs to react to an event. The scheduled emails below do not: n8n polls for them.
 
 **What n8n does**
 
@@ -162,13 +162,15 @@ PostgreSQL is the source of truth; n8n reacts to events the app publishes and ca
 - Review requests after completed visits.
 - Daily digest to the business owner.
 
+**How n8n asks for an email (Phase 4b-1).** The internal API is a separate process that only the private network reaches. n8n reads a due list (ids only, across tenants) and sends each item back. The backend checks every rule, stores one answer per booking and kind, and sends through the outbox and the email worker, which checks the rules again. Refusals carry a reason code. Follow-ups respect quiet hours (21:00 to 09:00 in the tenant's timezone) and one-click unsubscribing (RFC 8058); review requests go to every customer alike, at most once in 90 days.
+
 **Integrations with a customer's own account run in our backend, not in n8n:** Google Calendar sync, spreadsheet export, CRM push. They need each business's own tokens for its own accounts.
 
 - Those tokens belong in our database, encrypted and under the same row-level security as the rest of that business's data. n8n's credential store is shared: one instance, one key, no notion of our tenants.
 - A calendar decides which slots are open, so it is part of the booking rules, which n8n must not own (below).
 - Our workers already give retries, limits and logs per tenant.
 
-**What n8n does not do:** authentication email, payment or booking decisions, or anything that must succeed for the product to work. If n8n is down, bookings, login and recovery still work; reminders catch up when it returns, driven by the outbox.
+**What n8n does not do:** authentication email, payment or booking decisions, or anything that must succeed for the product to work. If n8n is down, bookings, login and recovery still work; reminders catch up when it returns, because the due lists are computed from the bookings (a reminder until 2 hours before the start).
 
 **Rules for n8n**
 
@@ -331,7 +333,7 @@ The platform stores customers' phone numbers, names, appointment details and con
 
 | Failure | Expected behaviour |
 | --- | --- |
-| n8n down | Bookings, login and recovery continue; reminders catch up from the outbox |
+| n8n down | Bookings, login and recovery continue; reminders catch up from the due lists |
 | Email provider down | Jobs retry; recovery emails delayed, not lost; alert after repeated failures |
 | WhatsApp API errors | Retry transient errors; surface permanent ones to staff |
 | Language model slow or down | Fall back to a simpler reply and offer handoff; voice calls say so and take a message |

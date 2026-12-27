@@ -1,4 +1,5 @@
 """Email: templates, providers (console, Resend) and the queue worker."""
+import dataclasses
 import json
 import logging
 import threading
@@ -29,6 +30,7 @@ from sqlalchemy import text
 
 from app.db import tenant_session, user_session
 from app.queue import EMAIL_QUEUE, enqueue, redis_client
+from settings_helpers import SECRETS
 
 NOW = 1_800_000_000.0
 
@@ -158,6 +160,19 @@ def test_resend_request_shape_and_returned_id():
     }
 
 
+def test_resend_gets_extra_mail_headers():
+    """One-click unsubscribing depends on these reaching the email."""
+    bodies = []
+
+    def handler(request):
+        bodies.append(json.loads(request.content))
+        return httpx2.Response(200, json={"id": "x"})
+
+    headers = {"List-Unsubscribe": "<https://api.example.com/u>", "List-Unsubscribe-Post": "List-Unsubscribe=One-Click"}
+    resend_with(handler).send(dataclasses.replace(MESSAGE, headers=headers))
+    assert bodies[0]["headers"] == headers
+
+
 @pytest.mark.parametrize(
     "status, body",
     [
@@ -207,7 +222,7 @@ def test_resend_network_failure_is_transient():
 
 def test_console_provider_refused_outside_development():
     with pytest.raises(ValueError, match="only in development"):
-        Settings(environment="production", jwt_secret="x" * 40, email_provider="console")
+        Settings(environment="production", email_provider="console", **SECRETS)
 
 
 def test_resend_needs_an_api_key():

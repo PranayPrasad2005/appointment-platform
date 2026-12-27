@@ -13,8 +13,9 @@ import { useToast } from "@/components/ui/toast";
 import { userMessage } from "@/lib/api/errors";
 import { useCancelBooking, useSetBookingStatus } from "@/lib/api/hooks/bookings";
 import type { Booking } from "@/lib/api/types";
-import { canCancel, canMark } from "@/lib/booking/rules";
+import { canCancel, canMark, otherOutcome } from "@/lib/booking/rules";
 import { formatDateTime } from "@/lib/format/datetime";
+import { useCan } from "@/lib/session/me";
 
 type Mark = "completed" | "no_show";
 
@@ -24,15 +25,23 @@ const MARKS: Record<Mark, { button: string; title: string; confirm: string; done
 };
 
 /**
- * "Completed" and "No-show" for a confirmed booking that has started. Both are
- * final on the server, so each asks first. Used in the booking drawer and in
+ * "Completed" and "No-show" for a confirmed booking that has started, and for
+ * owners and managers "Change to ..." once it is marked, until a follow-up
+ * email was sent. Each asks first, because it may cause an email. Used in the booking drawer and in
  * Today's "Not marked yet" list, with the same rules.
  */
 export function StatusActions({ booking, timezone, now, size = "md" }: { booking: Booking; timezone: string; now: Date; size?: "sm" | "md" }) {
   const [pending, setPending] = useState<Mark | null>(null);
   const setStatus = useSetBookingStatus();
   const toast = useToast();
-  if (!canMark(booking, now)) return null;
+  const can = useCan();
+  const other = otherOutcome(booking, can.manage);
+  const marks: Mark[] = canMark(booking, now) ? ["completed", "no_show"] : other ? [other] : [];
+  if (!marks.length) return null;
+  const label = (mark: Mark) => (other ? `Change to ${MARKS[mark].button.toLowerCase()}` : MARKS[mark].button);
+  const later = can.manage
+    ? "You can change this until a follow-up email about it is sent."
+    : "Afterwards only an owner or manager can change this.";
   const who = `${booking.customer_name}, ${booking.service_name}, ${formatDateTime(booking.start_at, timezone)}`;
 
   async function confirm() {
@@ -48,25 +57,25 @@ export function StatusActions({ booking, timezone, now, size = "md" }: { booking
 
   return (
     <>
-      {(Object.keys(MARKS) as Mark[]).map((mark) => (
+      {marks.map((mark) => (
         <Button
           key={mark}
           variant="secondary"
           size={size}
-          aria-label={`${MARKS[mark].button}: ${who}`}
+          aria-label={`${label(mark)}: ${who}`}
           onClick={() => {
             setStatus.reset();
             setPending(mark);
           }}
         >
-          {MARKS[mark].button}
+          {label(mark)}
         </Button>
       ))}
       <ConfirmDialog
         open={pending !== null}
         onOpenChange={(open) => !open && setPending(null)}
         title={pending ? MARKS[pending].title : ""}
-        description={`${who}. This cannot be changed afterwards.`}
+        description={`${who}. ${later}`}
         confirmLabel={pending ? MARKS[pending].confirm : ""}
         tone={pending ? MARKS[pending].tone : "primary"}
         onConfirm={confirm}

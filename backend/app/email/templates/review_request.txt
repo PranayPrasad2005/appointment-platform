@@ -1,0 +1,17 @@
+Subject: How was your visit?
+
+Hello,
+
+Thank you for visiting $business_name.
+
+Service: $service_name
+With: $staff_name
+When: $when
+
+Would you like to share how it went? Every review helps, whatever you think:
+$review_url
+
+Do not want emails like this from $business_name? Unsubscribe:
+$unsubscribe_url
+
+You still get confirmations and reminders for your bookings.

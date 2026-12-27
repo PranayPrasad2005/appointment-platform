@@ -7,7 +7,7 @@ PermanentEmailError (retrying cannot help: dead-letter it).
 import json
 import logging
 import uuid
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Protocol
 
 import httpx2
@@ -27,6 +27,9 @@ class EmailMessage:
     # The same key on every attempt of one job, so a provider that supports it
     # sends the email at most once even if the worker retries after a timeout.
     idempotency_key: str
+    # Extra mail headers, such as List-Unsubscribe. Part of the body the provider compares
+    # for a repeated key, so they too must be the same on every attempt.
+    headers: dict[str, str] = field(default_factory=dict)
 
 
 class TransientEmailError(Exception):
@@ -57,7 +60,9 @@ class ConsoleProvider:
 
     def send(self, message: EmailMessage) -> str:
         print(
-            f"\n----- email to {message.to} -----\nSubject: {message.subject}\n\n{message.text}\n"
+            f"\n----- email to {message.to} -----\nSubject: {message.subject}\n"
+            + "".join(f"{name}: {value}\n" for name, value in message.headers.items())
+            + f"\n{message.text}\n"
             "----- end of email -----\n",
             flush=True,
         )
@@ -95,6 +100,7 @@ class ResendProvider:
                     "subject": message.subject,
                     "html": message.html,
                     "text": message.text,
+                    **({"headers": message.headers} if message.headers else {}),
                 },
             )
         except httpx2.TransportError as exc:  # connection failures and timeouts

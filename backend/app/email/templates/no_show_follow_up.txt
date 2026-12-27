@@ -1,0 +1,19 @@
+Subject: We missed you
+
+Hello,
+
+$business_name was expecting you, but it looks as if you could not make it.
+
+Service: $service_name
+With: $staff_name
+When: $when
+
+Would you like another time? Book here:
+$booking_url
+
+If you were there, please tell $business_name.
+
+Do not want emails like this from $business_name? Unsubscribe:
+$unsubscribe_url
+
+You still get confirmations and reminders for your bookings.

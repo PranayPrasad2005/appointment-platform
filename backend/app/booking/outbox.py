@@ -15,12 +15,14 @@ from sqlalchemy.orm import Session
 
 BOOKING_CREATED = "booking.created"
 BOOKING_CANCELLED = "booking.cancelled"
-BOOKING_COMPLETED = "booking.completed"  # later in Phase 4: review request
-BOOKING_NO_SHOW = "booking.no_show"  # later in Phase 4: no-show follow-up
+BOOKING_COMPLETED = "booking.completed"
+BOOKING_NO_SHOW = "booking.no_show"
 # Team changes (app/team). Same rule: ids and roles, never the email address.
 MEMBER_INVITED = "member.invited"
 MEMBER_JOINED = "member.joined"
 MEMBER_REMOVED = "member.removed"  # payload "reason": removed or left
+# n8n asked for an automated message and it was accepted (app/automation). aggregate_id is the message.
+MESSAGE_REQUESTED = "message.requested"
 STATUS_EVENTS = {"completed": BOOKING_COMPLETED, "no_show": BOOKING_NO_SHOW}
 
 
@@ -28,10 +30,13 @@ STATUS_EVENTS = {"completed": BOOKING_COMPLETED, "no_show": BOOKING_NO_SHOW}
 # outbox_deliveries and a function in app/publisher/targets.py.
 EMAIL_CUSTOMER = "email.customer"
 EMAIL_OWNERS = "email.owners"
+EMAIL_AUTOMATION = "email.automation"
 
 
 def targets_for(event_type: str, payload: dict) -> list[str]:
     """Customers hear about every booking made or cancelled; owners about online activity."""
+    if event_type == MESSAGE_REQUESTED:
+        return [EMAIL_AUTOMATION]
     if event_type not in (BOOKING_CREATED, BOOKING_CANCELLED):
         return []
     online = payload["source"] == "web" or payload["cancelled_by"] == "customer"

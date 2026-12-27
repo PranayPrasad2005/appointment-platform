@@ -6,20 +6,24 @@ catalog.py.
 """
 import uuid
 from datetime import date
+from typing import Literal
 
 from fastapi import APIRouter, Depends, Query, Response, status
 
 from ..auth.deps import CurrentUser, current_user
+from ..automation import emails as automation_emails
 from . import catalog
 from .options import booking_options
-from .deps import manager, session_for
+from .deps import manager, session_for, utc_now
 from .schemas import (
     BookingOptionsOut,
     BookingSettingsOut,
     BookingSettingsPatch,
+    EmailPreviewOut,
     ExceptionIn,
     ExceptionOut,
     HoursInterval,
+    ReviewLink,
     ServiceIn,
     ServiceOut,
     ServicePatch,
@@ -51,6 +55,20 @@ def get_settings_options(user: CurrentUser = Depends(current_user)) -> BookingOp
 def patch_settings(body: BookingSettingsPatch, user: CurrentUser = Depends(manager)) -> BookingSettingsOut:
     with session_for(user) as s:
         return catalog.update_settings(s, body.changes())
+
+
+@router.get("/booking-settings/automations/{kind}/preview")
+def preview_automation(
+    kind: Literal["reminder", "review_request", "no_show", "daily_summary"],
+    review_link: ReviewLink | None = Query(default=None, description="Preview with this link before saving it"),
+    user: CurrentUser = Depends(manager),
+) -> EmailPreviewOut:
+    """An automatic email as customers (or owners) get it, about an invented visit. Sends nothing."""
+    with session_for(user) as s:
+        rendered = automation_emails.preview(s, kind, utc_now(), review_link)
+        saved = catalog.get_settings(s).review_link
+    host = automation_emails.link_host(review_link or saved) if kind == "review_request" else None
+    return EmailPreviewOut(subject=rendered.subject, text=rendered.text, review_host=host)
 
 
 # --- staff ------------------------------------------------------------------------------

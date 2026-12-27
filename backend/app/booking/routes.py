@@ -155,7 +155,9 @@ def cancel_booking(booking_id: uuid.UUID, body: CancelIn, user: CurrentUser = De
 
 @router.post("/bookings/{booking_id}/status")
 def set_status(booking_id: uuid.UUID, body: StatusIn, user: CurrentUser = Depends(current_user)) -> BookingOut:
-    """Mark a booking completed or no_show, once it has started."""
+    """Mark a booking completed or no_show, once it has started. Owners and managers can change one
+    into the other until the customer got the follow-up email (409 follow_up_sent)."""
     with session_for(user) as s:
-        view = service.set_status(s, booking_id, body.status, now=utc_now(), restrict_staff_id=_restriction(s, user))
+        view = service.set_status(s, booking_id, body.status, now=utc_now(), restrict_staff_id=_restriction(s, user),
+                                  may_switch=user.role in MANAGERS)
     return _out(view)

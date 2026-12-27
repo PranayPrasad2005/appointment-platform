@@ -13,6 +13,7 @@ from app.email.jobs import queue_verify_email
 from app.email.providers import EmailMessage, TestOutboxProvider, provider_from_settings
 from app.email.worker import EmailWorker
 from app.queue import EMAIL_QUEUE, redis_client
+from settings_helpers import SECRETS, SECRETS_ENV
 
 BACKEND = Path(__file__).resolve().parents[1]
 REFUSED = "EMAIL_PROVIDER=test only with ENVIRONMENT=test"
@@ -50,7 +51,7 @@ def test_the_real_worker_puts_the_verify_link_in_the_outbox(test_environment, ou
 @pytest.mark.parametrize("environment", ["development", "staging", "production", "Test", ""])
 def test_settings_refuse_it_outside_the_test_environment(environment):
     with pytest.raises(ValueError, match=REFUSED):
-        Settings(environment=environment, email_provider="test", jwt_secret="x" * 40)
+        Settings(environment=environment, email_provider="test", **SECRETS)
 
 
 def test_the_provider_itself_refuses_too():
@@ -63,7 +64,7 @@ def test_the_provider_itself_refuses_too():
 def test_the_processes_do_not_start_with_it(command, environment):
     """The real thing: the API and the worker exit with an error before serving anything."""
     env = {k: v for k, v in os.environ.items() if k != "ENVIRONMENT"}
-    env |= {"EMAIL_PROVIDER": "test", "JWT_SECRET": "x" * 40}
+    env |= {"EMAIL_PROVIDER": "test", **SECRETS_ENV}
     if environment:
         env["ENVIRONMENT"] = environment
     result = subprocess.run([sys.executable, *command], cwd=BACKEND, env=env, capture_output=True, text=True, timeout=60)
@@ -72,7 +73,7 @@ def test_the_processes_do_not_start_with_it(command, environment):
 
 
 def test_the_api_starts_with_it_in_the_test_environment():
-    env = {**os.environ, "ENVIRONMENT": "test", "EMAIL_PROVIDER": "test", "JWT_SECRET": "x" * 40}
+    env = {**os.environ, "ENVIRONMENT": "test", "EMAIL_PROVIDER": "test", **SECRETS_ENV}
     result = subprocess.run([sys.executable, "-c", "import app.main"], cwd=BACKEND, env=env, capture_output=True,
                             text=True, timeout=60)
     assert result.returncode == 0, result.stderr

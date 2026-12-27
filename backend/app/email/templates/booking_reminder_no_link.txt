@@ -1,0 +1,13 @@
+Subject: Reminder: your booking is coming up
+
+Hello,
+
+This is a reminder of your booking with $business_name.
+
+Service: $service_name
+With: $staff_name
+When: $when
+
+If you cannot make it, please contact $business_name directly.
+
+If you did not make this booking, someone typed your address by mistake. You can ignore this email.

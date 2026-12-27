@@ -5,6 +5,7 @@ from pydantic import ValidationError
 
 from app.config import Settings
 from app.main import app
+from settings_helpers import SECRETS
 
 WEB = "http://localhost:3000"  # the development default
 
@@ -59,13 +60,12 @@ def test_methods_outside_the_list_are_refused(client):
 
 def test_defaults_per_environment():
     assert Settings().cors_origins == [WEB]
-    assert Settings(environment="production", jwt_secret="x" * 40, email_provider="resend",
-                    resend_api_key="k").cors_origins == []
+    assert Settings(environment="production", email_provider="resend", resend_api_key="k", **SECRETS).cors_origins == []
 
 
 def test_origins_come_from_the_environment(monkeypatch):
     monkeypatch.setenv("CORS_ORIGINS", '["https://app.hourloom.in", "https://www.hourloom.in"]')
-    prod = Settings(environment="production", jwt_secret="x" * 40, email_provider="resend", resend_api_key="k")
+    prod = Settings(environment="production", **SECRETS, email_provider="resend", resend_api_key="k")
     assert prod.cors_origins == ["https://app.hourloom.in", "https://www.hourloom.in"]
 
 
@@ -83,13 +83,13 @@ def test_origins_come_from_the_environment(monkeypatch):
     ],
 )
 def test_unsafe_or_malformed_origins_are_refused(origins, environment):
-    extra = {} if environment == "development" else {"jwt_secret": "x" * 40, "email_provider": "resend",
+    extra = {} if environment == "development" else {**SECRETS, "email_provider": "resend",
                                                       "resend_api_key": "k"}
     with pytest.raises(ValidationError):
         Settings(environment=environment, cors_origins=origins, **extra)
 
 
-TEST_ENV = {"environment": "test", "jwt_secret": "x" * 40, "email_provider": "test"}
+TEST_ENV = {"environment": "test", **SECRETS, "email_provider": "test"}
 
 
 @pytest.mark.parametrize("origin", ["http://localhost:3100", "http://127.0.0.1:3100"])
@@ -114,7 +114,7 @@ def test_plain_http_beyond_loopback_is_refused_in_test(origin):
 @pytest.mark.parametrize("origin", ["http://localhost:3100", "http://127.0.0.1:3100"])
 def test_plain_http_loopback_is_refused_outside_test_and_development(environment, origin):
     with pytest.raises(ValidationError, match="must use https"):
-        Settings(environment=environment, cors_origins=[origin], jwt_secret="x" * 40, email_provider="resend",
+        Settings(environment=environment, cors_origins=[origin], **SECRETS, email_provider="resend",
                  resend_api_key="k")
 
 

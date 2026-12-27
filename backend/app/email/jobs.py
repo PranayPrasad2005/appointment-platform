@@ -110,6 +110,9 @@ PASSWORD_RESET_REQUESTED = "password_reset_requested"
 # Queued by the outbox publisher (app/publisher), with ids only: who gets it and
 # what it says are decided by booking/emails.py just before sending.
 BOOKING_EMAIL = "booking_email"
+# Reminders, review requests, no-show follow-ups and daily summaries. Ids only too;
+# decided by automation/emails.py just before sending.
+AUTOMATION_EMAIL = "automation_email"
 
 
 def queue_reset_request(email: str) -> str:

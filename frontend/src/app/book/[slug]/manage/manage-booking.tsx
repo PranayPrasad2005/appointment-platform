@@ -11,7 +11,7 @@
  */
 import { useQuery, useQueryClient } from "@tanstack/react-query";
 import Link from "next/link";
-import { useState, useSyncExternalStore, type ReactNode } from "react";
+import { useState, type ReactNode } from "react";
 
 import { Unavailable } from "@/components/public/unavailable";
 import { Button } from "@/components/ui/button";
@@ -26,33 +26,9 @@ import type { PublicBooking, PublicInfo } from "@/lib/api/types";
 import { formatDate, formatDateTime, formatTime } from "@/lib/format/datetime";
 import { describeMinutes } from "@/lib/format/units";
 import { cancelBooking, readBooking } from "@/lib/public/hooks";
-import { manageTokenFrom } from "@/lib/public/manage-token";
+import { useLinkToken } from "@/lib/public/use-link-token";
 import { useNow } from "@/lib/use-now";
 import { zoneLabel } from "@/lib/public/zone";
-
-type TokenState = { state: "reading" } | { state: "missing" } | { state: "found"; token: string };
-
-const READING: TokenState = { state: "reading" };
-let cached: { hash: string; value: TokenState } | undefined;
-
-function readToken(): TokenState {
-  const hash = window.location.hash;
-  if (!cached || cached.hash !== hash) {
-    const token = manageTokenFrom(hash);
-    cached = { hash, value: token ? { state: "found", token } : { state: "missing" } };
-  }
-  return cached.value;
-}
-
-function subscribe(onChange: () => void) {
-  window.addEventListener("hashchange", onChange);
-  return () => window.removeEventListener("hashchange", onChange);
-}
-
-/** "reading" on the server and during hydration, then the token from #t= (left in place). */
-export function useManageToken(): TokenState {
-  return useSyncExternalStore(subscribe, readToken, () => READING);
-}
 
 const STATUS_TEXT: Record<string, string> = {
   confirmed: "Confirmed",
@@ -62,7 +38,7 @@ const STATUS_TEXT: Record<string, string> = {
 };
 
 export function ManageBooking({ slug, info }: { slug: string; info: PublicInfo }) {
-  const token = useManageToken();
+  const token = useLinkToken();
   if (token.state === "reading") return <LoadingBlock label="Opening your booking" />;
   if (token.state === "missing") {
     return (

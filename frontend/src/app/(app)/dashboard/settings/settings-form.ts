@@ -13,6 +13,19 @@ export const MAX_LEAD_MINUTES = 43200; // 30 days, the API's limit
 export const MAX_CUTOFF_HOURS = 168; // 7 days, the API's (and database's) limit
 export const MAX_HORIZON_DAYS = 730;
 
+export const REVIEW_LINK_INVALID = "Enter a full address that starts with https://, with no user name in it.";
+export const REVIEW_LINK_NEEDED = "Add your review link, or switch review requests off.";
+
+/** A first check while typing; the API has the full rules (check_review_link). */
+function isWebAddress(link: string): boolean {
+  try {
+    const url = new URL(link);
+    return /^https:\/\/[^/\\]/i.test(link) && url.protocol === "https:" && !url.username && !url.password;
+  } catch {
+    return false;
+  }
+}
+
 const number = (what: string) => z.number({ error: `Enter ${what} as a number.` });
 
 export const settingsSchema = z
@@ -32,8 +45,16 @@ export const settingsSchema = z
     slotInterval: z.enum(SLOT_INTERVALS.map(String) as [string, ...string[]]),
     publicBooking: z.boolean(),
     ownerEmails: z.boolean(),
+    reminderEmails: z.boolean(),
+    reviewEmails: z.boolean(),
+    reviewLink: z.string().trim().max(500, "Use at most 500 characters.").refine((link) => !link || isWebAddress(link), REVIEW_LINK_INVALID),
+    noShowEmails: z.boolean(),
+    summaryEmails: z.boolean(),
   })
   .superRefine((values, ctx) => {
+    if (values.reviewEmails && !values.reviewLink) {
+      ctx.addIssue({ code: "custom", path: ["reviewLink"], message: REVIEW_LINK_NEEDED });
+    }
     const lead = toMinutes(values.leadValue, values.leadUnit as TimeUnit);
     const horizon = values.horizonDays * 1440;
     if (!Number.isFinite(lead) || !Number.isFinite(horizon)) return; // the field messages cover it
@@ -68,6 +89,11 @@ export function toForm(settings: BookingSettings): SettingsValues {
     slotInterval: String(settings.slot_interval_minutes),
     publicBooking: settings.public_booking_enabled,
     ownerEmails: settings.owner_booking_emails,
+    reminderEmails: settings.reminder_emails,
+    reviewEmails: settings.review_request_emails,
+    reviewLink: settings.review_link ?? "",
+    noShowEmails: settings.no_show_emails,
+    summaryEmails: settings.daily_summary_emails,
   };
 }
 
@@ -82,6 +108,11 @@ export function toPatch(values: SettingsValues, current: BookingSettings): Booki
     slot_interval_minutes: Number(values.slotInterval) as (typeof SLOT_INTERVALS)[number],
     public_booking_enabled: values.publicBooking,
     owner_booking_emails: values.ownerEmails,
+    reminder_emails: values.reminderEmails,
+    review_request_emails: values.reviewEmails,
+    review_link: values.reviewLink.trim() || null,
+    no_show_emails: values.noShowEmails,
+    daily_summary_emails: values.summaryEmails,
   };
   const patch: Record<string, unknown> = {};
   for (const [key, value] of Object.entries(next)) {
@@ -100,10 +131,16 @@ export const SERVER_FIELDS: Record<string, keyof SettingsValues> = {
   slot_interval_minutes: "slotInterval",
   public_booking_enabled: "publicBooking",
   owner_booking_emails: "ownerEmails",
+  reminder_emails: "reminderEmails",
+  review_request_emails: "reviewEmails",
+  review_link: "reviewLink",
+  no_show_emails: "noShowEmails",
+  daily_summary_emails: "summaryEmails",
 };
 
 /** The API's combination errors (checked against stored values too), on the fields concerned. */
 export const SERVER_CODES = {
   empty_booking_window: { leadValue: LEAD_TOO_LONG, horizonDays: HORIZON_TOO_SHORT },
   cancel_cutoff_beyond_horizon: { cutoffHours: CUTOFF_TOO_LONG },
+  review_link_required: { reviewLink: REVIEW_LINK_NEEDED },
 } as const;

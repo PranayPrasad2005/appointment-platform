@@ -67,9 +67,34 @@ describe("BookingDrawer", () => {
     });
     await userEvent.click(await screen.findByRole("button", { name: /^Completed/ }));
     const dialog = await screen.findByRole("dialog", { name: "Mark as completed?" });
-    expect(within(dialog).getByText(/cannot be changed afterwards/)).toBeInTheDocument();
+    expect(within(dialog).getByText(/You can change this until a follow-up email/)).toBeInTheDocument();
     await userEvent.click(within(dialog).getByRole("button", { name: "Mark completed" }));
     await waitFor(() => expect(calls.find((call) => call.route === `POST /bookings/${booking.id}/status`)?.body).toEqual({ status: "completed" }));
+  });
+
+  it("lets an owner change the outcome until a follow-up was sent", async () => {
+    const booking = bookingAt(-60, { status: "completed" });
+    const { calls } = show(booking, "owner", {
+      [`POST /bookings/${booking.id}/status`]: () =>
+        json(409, { detail: "a follow-up email about this visit was already sent", code: "follow_up_sent" }),
+    });
+    await userEvent.click(await screen.findByRole("button", { name: /^Change to no-show/ }));
+    const dialog = await screen.findByRole("dialog", { name: "Mark as a no-show?" });
+    await userEvent.click(within(dialog).getByRole("button", { name: "Mark no-show" }));
+    expect(await within(dialog).findByText(/follow-up email about this visit was already sent/)).toBeInTheDocument();
+    expect(calls.find((call) => call.route === `POST /bookings/${booking.id}/status`)?.body).toEqual({ status: "no_show" });
+  });
+
+  it("offers no change once the follow-up was sent", async () => {
+    show(bookingAt(-60, { status: "no_show", follow_up_sent: true }));
+    expect(await screen.findByText(/the outcome is final/)).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: /Change to/ })).not.toBeInTheDocument();
+  });
+
+  it("does not let staff change an outcome", async () => {
+    show(bookingAt(-60, { status: "completed" }), "staff");
+    await screen.findByRole("dialog", { name: "Priya Sharma" });
+    expect(screen.queryByRole("button", { name: /Change to/ })).not.toBeInTheDocument();
   });
 
   it("gives staff the actions on their booking but no link to the customer list", async () => {

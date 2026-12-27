@@ -4,14 +4,16 @@ Pydantic checks shapes and ranges at the edge (a clear 422 naming the field);
 the database checks the same ranges again, so neither can drift into an
 invalid row on its own.
 """
+import unicodedata
 import uuid
 from datetime import datetime, time
 from functools import lru_cache
-from typing import ClassVar, Literal
+from typing import Annotated, ClassVar, Literal
 from zoneinfo import available_timezones
 
 import phonenumbers
-from pydantic import AwareDatetime, BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
+from pydantic import AfterValidator, AwareDatetime, BaseModel, ConfigDict, EmailStr, Field, field_validator, model_validator
+from pydantic_core import Url
 
 from .currencies import is_active_currency
 
@@ -42,6 +44,36 @@ class _Patch(BaseModel):
 
 # --- settings ---------------------------------------------------------------------
 
+MAX_REVIEW_LINK = 500
+
+
+def check_review_link(value: str) -> str:
+    """An https address to put in emails to customers. Returns it as a browser reads it.
+
+    pydantic's Url follows the same standard as browsers, so what we store has the host the
+    link really opens: letters that only look like others become "xn--...". A user name is
+    refused because "https://google.com@evil.example" opens evil.example.
+    """
+    value = value.strip(" ")
+    if any(c.isspace() or c == "\\" or unicodedata.category(c).startswith("C") for c in value):
+        raise ValueError("the link cannot contain spaces, backslashes or invisible characters")
+    try:
+        url = Url(value)
+    except ValueError:
+        raise ValueError("enter a full web address, e.g. https://g.page/r/your-business/review") from None
+    if url.scheme != "https":
+        raise ValueError("the link must start with https://")
+    if url.username is not None or url.password is not None or "@" in value.split("//", 1)[-1].split("/", 1)[0]:
+        raise ValueError("the link cannot contain a user name or password")
+    if not url.host or "." not in url.host.strip("."):
+        raise ValueError("the link needs a website name, e.g. https://g.page/r/your-business/review")
+    if len(str(url)) > MAX_REVIEW_LINK:
+        raise ValueError(f"use at most {MAX_REVIEW_LINK} characters")
+    return str(url)
+
+
+ReviewLink = Annotated[str, AfterValidator(check_review_link)]
+
 class BookingSettingsOut(BaseModel):
     timezone: str
     country_code: str | None
@@ -51,9 +83,20 @@ class BookingSettingsOut(BaseModel):
     slot_interval_minutes: int
     public_booking_enabled: bool
     owner_booking_emails: bool = Field(description="Email owners about new and cancelled online bookings")
+    reminder_emails: bool = Field(description="Remind customers 24 hours before their visit")
+    daily_summary_emails: bool = Field(description="Email owners the day's numbers at 08:00")
+    review_request_emails: bool = Field(description="Ask for a review 2 hours after a visit is marked completed")
+    no_show_emails: bool = Field(description="Write to a customer the morning after a no-show")
+    review_link: str | None = Field(description="Where review requests send customers")
     can_email_customers: bool = Field(
         description="Read-only: an owner has confirmed their email address. Until then customers get no emails"
     )
+
+
+class EmailPreviewOut(BaseModel):
+    subject: str
+    text: str
+    review_host: str | None = Field(description="Review requests: the website the review link really opens")
 
 
 class CountryOption(BaseModel):
@@ -90,7 +133,7 @@ class BookingSettingsPatch(_Patch):
     """
 
     model_config = ConfigDict(json_schema_extra={"examples": [SETTINGS_EXAMPLE]})
-    nullable: ClassVar[frozenset[str]] = frozenset({"country_code"})
+    nullable: ClassVar[frozenset[str]] = frozenset({"country_code", "review_link"})
 
     timezone: str | None = Field(default=None, examples=["Asia/Kolkata"])
     country_code: str | None = Field(default=None, examples=["IN"])
@@ -108,6 +151,13 @@ class BookingSettingsPatch(_Patch):
     )
     public_booking_enabled: bool | None = Field(default=None, examples=[True])
     owner_booking_emails: bool | None = Field(default=None, examples=[True])
+    reminder_emails: bool | None = Field(default=None, examples=[True])
+    daily_summary_emails: bool | None = Field(default=None, examples=[True])
+    review_request_emails: bool | None = Field(
+        default=None, examples=[False], description="Needs a review_link (review_link_required)"
+    )
+    no_show_emails: bool | None = Field(default=None, examples=[False])
+    review_link: ReviewLink | None = Field(default=None, examples=["https://g.page/r/your-business/review"])
 
     @field_validator("timezone")
     @classmethod
@@ -371,6 +421,8 @@ class BookingOut(BaseModel):
     cancelled_by: str | None
     cancelled_by_user_id: uuid.UUID | None
     cancel_reason: str | None
+    status_changed_at: datetime | None = Field(description="When it was last marked completed or no_show")
+    follow_up_sent: bool = Field(description="The customer was emailed about the outcome, so it can no longer change")
 
 
 class BookingPage(BaseModel):

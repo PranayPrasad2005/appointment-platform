@@ -1,0 +1,72 @@
+{
+  "id": "autoOpAlert00001",
+  "name": "Automation: tell the operator",
+  "nodes": [
+    {
+      "parameters": {},
+      "id": "1487aba2-46ff-533f-ae9d-73c604ffac4d",
+      "name": "When a workflow fails",
+      "type": "n8n-nodes-base.errorTrigger",
+      "typeVersion": 1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://internal-api:8001/internal/automation/alerts",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify({ kind: ({ autoReminder0001: 'reminder', autoReview000001: 'review_request', autoNoShow000001: 'no_show', autoSummary00001: 'daily_summary' })[$json.workflow.id], workflow_id: $json.workflow.id, execution_id: $json.execution?.id ?? null }) }}",
+        "options": {
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "timeout": 10000
+        }
+      },
+      "id": "286f833a-cf70-5af2-a2a7-29ffe4b43975",
+      "name": "Report ids only",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        220,
+        0
+      ],
+      "credentials": {
+        "httpBearerAuth": {
+          "id": "autoInternalApi1",
+          "name": "internal-api"
+        }
+      },
+      "retryOnFail": true,
+      "maxTries": 3,
+      "waitBetweenTries": 5000
+    }
+  ],
+  "connections": {
+    "When a workflow fails": {
+      "main": [
+        [
+          {
+            "node": "Report ids only",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Etc/UTC",
+    "callerPolicy": "workflowsFromAList",
+    "callerIds": "autoReminder0001,autoReview000001,autoNoShow000001,autoSummary00001"
+  }
+}

@@ -1,6 +1,7 @@
+import re
 from urllib.parse import urlsplit
 
-from pydantic import model_validator
+from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
 # Hosts that are always this machine. "localhost.evil.example" is not one of them:
@@ -8,6 +9,7 @@ from pydantic_settings import BaseSettings, SettingsConfigDict
 LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1"})
 
 DEV_JWT_SECRET = "dev-only-insecure-jwt-secret-change-me-0123456789"
+DEV_OPERATOR_EMAIL = "operator@localhost"
 DEV_UNSUBSCRIBE_SECRET = "dev-only-insecure-unsubscribe-secret-0123456789"
 
 
@@ -46,6 +48,12 @@ class Settings(BaseSettings):
     resend_api_key: str = ""
     email_from: str = "Appointment Platform <no-reply@localhost>"
 
+    # Who runs the platform: told when an n8n workflow fails or n8n stops polling.
+    operator_email: str = DEV_OPERATOR_EMAIL
+    # A publisher reports a silent n8n only after running this long, so that a full
+    # restart gives n8n time to poll. 0 reports at once.
+    silence_alarm_grace_minutes: int = Field(default=20, ge=0)
+
     @model_validator(mode="after")
     def _check(self) -> "Settings":
         if self.environment != "development" and self.jwt_secret == DEV_JWT_SECRET:
@@ -59,6 +67,10 @@ class Settings(BaseSettings):
         self.api_public_url = self.api_public_url.rstrip("/")
         if self.environment not in ("development", "test") and not self.api_public_url.startswith("https://"):
             raise ValueError("API_PUBLIC_URL must be this API's public https:// address outside development")
+        if self.environment != "development" and self.operator_email == DEV_OPERATOR_EMAIL:
+            raise ValueError("OPERATOR_EMAIL must be set outside development: who hears that the automation stopped")
+        if not re.fullmatch(r"[^@\s<>,;]+@[^@\s<>,;]+", self.operator_email):
+            raise ValueError("OPERATOR_EMAIL must be one plain address, like ops@example.com")
         if self.email_provider not in ("console", "resend", "test"):
             raise ValueError("EMAIL_PROVIDER must be console or resend")
         if self.email_provider == "test" and self.environment != "test":

@@ -892,11 +892,11 @@ Answers: 1) After a minute the delivery is due again and a second job with the s
 # How Phase 4b-1 works (the automation backend)
 
 ## The idea in one paragraph
-Phase 4a sends an email when a booking *changes*. A reminder or a review request is due at a *time*, so something has to keep looking at the clock. In 4b-2 that is n8n. It knows only two calls: "what is due?" and "please send this one". Whether an email may go out, to whom, and what it says is decided here, every time. If n8n asks twice, too early, or for nonsense, nobody gets a wrong email.
+Phase 4a sends an email when a booking *changes*. A reminder or a review request is due at a *time*, so something has to keep looking at the clock. That is n8n (4b-2, next chapter). It knows only two calls: "what is due?" and "please send this one". Whether an email may go out, to whom, and what it says is decided here, every time. If n8n asks twice, too early, or for nonsense, nobody gets a wrong email.
 
 ## The path of one reminder
 ```
-n8n (now: you, SETUP.md 9j)
+n8n (or you, SETUP.md 9j)
   GET  /internal/automation/due/reminder     ids only, from every business
   POST /internal/automation/messages         one item, sent back as it came
 internal API, one transaction
@@ -983,3 +983,108 @@ Reminders and confirmations carry no such link: they are about a booking the per
 5. What would go wrong if the internal API were part of the public one, with the proxy blocking `/internal`?
 
 Answers: 1) The first will not change, and asking again at every poll is wasted; the second is over in the morning. 2) Two bookings of one customer are two different rows, so locking bookings alone lets both pass the 90-day check. 3) A lot can change in between: the customer unsubscribes or books again, or it is night by now. 4) The standard makes the provider post to that exact address, and it can only stop some emails; a manage link can cancel a booking. 5) Nothing, until someone edits the proxy. Then every business's automation hangs on the credential alone.
+
+# How Phase 4b-2 works (n8n as the clock)
+
+## The idea in one paragraph
+Phase 4b-1 can answer "what is due?" and "send this one", but it never starts by itself. n8n is the clock: every few minutes it asks, and sends back what it got. It decides nothing, so it can be wrong, late or run twice, and nobody gets a wrong email. What is left to worry about is a clock that stops, because then nothing fails; emails just stay away. Hence the two alarms.
+
+## The path of one poll
+```
+Schedule (every 5 or 15 minutes)      one small workflow per kind
+  -> "send due messages", with the kind
+       GET  /due/<kind>?after=0000...   and on, until "next" is empty
+       for each item:
+         POST /messages                 200 (accepted or refused): next item
+                                        timeout, 429, 5xx: wait 5 s, at most 3 tries
+                                        401, or 5 in a row without an answer: stop
+       any item failed? then the run ends as failed
+  failed -> error workflow -> POST /alerts (ids only) -> email to the operator
+```
+
+## Files and what each one does
+| File | What it does | Why |
+| --- | --- | --- |
+| `docker-compose.yml` | n8n, pinned by version and digest; every setting visible; its networks | A new version is a decision, not an accident |
+| `infra/n8n/workflows/*.json` | The six workflows, with fixed ids | They refer to each other, and the backend names them, by id |
+| `infra/n8n/workflows.py` | What may be in those files; tidies an export | A secret or another address in a workflow never gets into Git |
+| `infra/n8n/credential.ps1`, `import.ps1`, `export.ps1` | Token, workflows in, workflows out | The token never touches a screen or a disk |
+| `infra/n8n/isolation.mjs` | Tries, from inside n8n, everything it must not reach | A network setting is a claim; this is a test |
+| `infra/n8n/check/` | The real n8n with our workflows, against a throwaway backend | See "Testing something we did not write" |
+| `alembic/versions/0016_automation_polls.py` | When each list was last read; alarms not yet sent | Also holds how long is too long |
+| `app/automation/alarms.py` | Both alarms | One place for "whom do we tell, and how often?" |
+| `app/automation/routes.py` | `POST /alerts`; records a complete poll | |
+
+## Why n8n has no way out
+n8n can run almost anything its editor contains, and it holds a key that opens every business's automation. So it should reach one address only.
+
+Not sharing a network with PostgreSQL is not enough. Docker Compose publishes PostgreSQL and Redis on your computer, and an ordinary container can reach your computer, and through it those ports. We tried: it could. So n8n's networks are *internal* (no way out) and *isolated* (not even to the computer itself).
+
+Such a network cannot publish a port either, and you need the editor. That is what `n8n-editor` is for: a small Caddy with one foot in n8n's network and one outside, which only forwards http://localhost:5678.
+
+Behind that wall stand n8n's own limits: only the node types we use are loaded, its requests may go to one host name, and the credential is valid for that host only. Each would be enough on a good day.
+
+## Two alarms, because each is blind somewhere
+| What happened | A workflow failed | Nobody polls |
+| --- | --- | --- |
+| The internal API answers with errors | yes, at once | later |
+| n8n is down | no | yes |
+| The credential is wrong | no: the report gets a 401 too | yes |
+| Database, Redis, publisher, worker or email provider down | no | no |
+
+The last row needs something outside our own system. That is Phase 8.
+
+**Off until the first poll.** A database where n8n never ran has no row to be late, so a new installation does not start with an alarm.
+
+**Only a complete poll counts.** The time is recorded when the *last* page is answered. A list that always breaks on page two is not being read.
+
+**20 minutes of grace.** After a restart of the whole server, the publisher is up before n8n has polled. So a publisher reports silence only once it has run for 20 minutes. The price: a publisher that restarts every few minutes never reports it. News that it is over needs no grace.
+
+## One email per outage, even after a crash
+The alarm has to be in the database ("we know") and in Redis (the email job). There is no transaction over both, so what if the publisher dies in between?
+
+1. Write the alarm down, with its id and all its content, and commit.
+2. Queue the job, with that id.
+3. Mark the alarm as queued.
+
+Dying after 1 or 2 means the next check, by any publisher, queues it again: same id, same words. The worker recognises the id. When it has sent a job it sets `email:done:<id>` in Redis, for 7 days, and skips a job whose marker exists. The id is also the provider's idempotency key, in case the worker dies between sending and setting the marker. Booking emails also have a row in a log table; an alarm belongs to no business and no user, so it has no such row.
+
+Why is the content written down in step 1? Suppose the repeat worked out afresh which kinds are silent. A minute later there may be one more, and then it would be a different email about the same outage.
+
+Several publishers take turns at the rows (`FOR UPDATE`). The second one waits, looks again, and finds the outage reported.
+
+The hourly limit on the first alarm is simpler: one Redis script sets the limit and pushes the job in one step, so there is never one without the other.
+
+## Overlapping runs
+A slow run may still be going when the next one starts, and n8n's scheduler promises *at least* one run, not exactly one. A lock in n8n would be one more thing that can get stuck. We need none: both runs ask for the same message, and the unique row from Phase 4b-1 gives both the same answer.
+
+## Reading the shared workflow
+- **No Code node.** Counting tries and failures takes a few short expressions in the node "Outcome". Each looks at what the same node said one round earlier.
+- **Our own retries.** n8n's "Retry on fail" repeats every error, also a 401 or a 404, which cannot get better.
+- **`after=00000000-...` on the first page.** n8n's paging sends the parameter every time. Every id is greater than zero, so the zero id means "from the start".
+- **After 3 items that failed for good, the rest get one try each.** Every item still gets its chance, but a bad day does not make a run last an hour.
+- **5 requests in a row without an answer stop the run.** Then the internal API is gone, and asking for the other hundred is pointless. They are still due at the next poll.
+
+## Testing something we did not write
+A test with a pretend n8n would only test what we believe about n8n. So `infra/n8n/check/run.py` starts the pinned version with the committed files, and puts a *gate* between it and the real internal API. The gate counts requests and spoils some answers: a 503 once, an item that always fails, a slow list so that two runs overlap, no answer at all, a wrong credential. Then it looks at who got which email. Only the minutes between runs are changed to seconds, and the script makes sure that nothing else differs.
+
+## Decisions to remember
+- **The import publishes.** In n8n 3, importing a workflow takes it out of service, and called workflows must be published too.
+- **The credential has a fixed id**, which `credential.ps1` gives it. One made by hand gets a random id, and the workflows would not find it.
+- **Alerts carry ids only.** An error text from n8n can hold anything, so the endpoint has no field for one.
+- **The encryption key stays out of the backup.** n8n writes it into its own data folder (`config`), so our backup leaves that file out.
+
+## Known limits
+- Neither alarm works when the parts they share are down (table above).
+- A computer that slept looks like an n8n that was silent: one alarm, and one that it is over.
+- Whoever controls n8n's editor can ask for any email that is due, in every business. They cannot invent one, or read a name or an address.
+- History in n8n shows ids of businesses and bookings for 7 days.
+
+## Check yourself
+1. n8n shares no network with PostgreSQL. Why was that not enough?
+2. The credential expired last night. Which alarm tells you, and why not the other?
+3. The publisher queues the alarm email and is killed before it marks it. Why is there one email?
+4. Two reminder runs overlap. What stops the second email?
+5. Why does the workflow stop after 5 requests without an answer, but not after 5 answers of 500?
+
+Answers: 1) PostgreSQL's port is published on the computer, and an ordinary container can reach the computer. 2) "Nobody polls", after 30 to 60 minutes: the report of the failed run is refused with the same 401. 3) The next check queues the same id with the same content, and the worker finds the marker for that id. 4) The unique row per booking and kind: both runs get the same stored answer, and only the first one made an outbox event. 5) No answer means that nobody is there, for any item. A 500 is an answer, perhaps about this one item only, and the others deserve their try.

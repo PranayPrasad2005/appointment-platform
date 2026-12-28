@@ -1,0 +1,14 @@
+Subject: An automatic email workflow failed
+
+Hello,
+
+An n8n workflow ended with an error. Emails it could not send stay due, and the next run tries them again.
+
+Kind: $kind
+Workflow: $workflow_id
+Execution: $execution_id
+
+Open it in n8n (on a server, start the SSH tunnel first):
+$execution_url
+
+For the next hour, more failures of this workflow send no email.

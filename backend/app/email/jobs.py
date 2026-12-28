@@ -113,6 +113,9 @@ BOOKING_EMAIL = "booking_email"
 # Reminders, review requests, no-show follow-ups and daily summaries. Ids only too;
 # decided by automation/emails.py just before sending.
 AUTOMATION_EMAIL = "automation_email"
+# To the operator of the platform (automation/alarms.py): a template and its finished
+# content, no address. The worker sends it to OPERATOR_EMAIL.
+OPERATOR_EMAIL = "operator_email"
 
 
 def queue_reset_request(email: str) -> str:

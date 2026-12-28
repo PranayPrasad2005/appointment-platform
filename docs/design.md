@@ -40,14 +40,14 @@ A modular monolith (core API plus workers), a separate voice gateway, a private 
 
 *Diagram: Every channel reaches one core API; PostgreSQL stays the source of truth (system architecture · 4 services, 2 data stores)*
 
-Web traffic enters through Caddy; chat webhooks reach the core API and call audio reaches the voice gateway through Meta. Workers also call the email provider, Meta's send API and the model providers; the voice gateway calls the speech and model providers and reaches data only through the core API. n8n receives signed events from the outbox publisher and calls the core API back with a scoped credential.
+Web traffic enters through Caddy; chat webhooks reach the core API and call audio reaches the voice gateway through Meta. Workers also call the email provider, Meta's send API and the model providers; the voice gateway calls the speech and model providers and reaches data only through the core API. n8n polls the internal API, a separate process of the core, with a scoped credential; it reaches nothing else, and nothing from the internet reaches it.
 
 | Component | Responsibility | Owns |
 | --- | --- | --- |
 | Core API | Authentication, tenants, bookings, customers, webhook intake, agent tools, dashboard endpoints | Business rules and every write to PostgreSQL |
 | Workers | Email and WhatsApp sending, agent turns, reminders, outbox publishing, retention cleanup, integrations that use a customer's own credentials (calendar sync), retries | Delivery and its logs |
 | Voice gateway | Answering calls, WebRTC audio, speech-to-text, text-to-speech, barge-in | Call session state only |
-| n8n | Scheduled and event-driven workflows built by us, using only our own credentials | Workflow definitions, not business data |
+| n8n | Scheduled workflows built by us, using only our own credentials | Workflow definitions, not business data |
 | Redis | Job queue, cache, rate limits, idempotency keys | Temporary data |
 | PostgreSQL | All durable data with tenant isolation, vector memory | Source of truth |
 | Caddy | HTTPS, routing, request limits | Public edge |
@@ -154,7 +154,7 @@ PostgreSQL is the source of truth; n8n reacts to events the app publishes and ca
 **Delivery targets**
 
 - Internal workers (email, WhatsApp send, agent tasks) through the Redis queue.
-- n8n through signed webhooks (HMAC signature and timestamp, rejected if older than a few minutes), if a workflow ever needs to react to an event. The scheduled emails below do not: n8n polls for them.
+- Not n8n: it polls for the scheduled emails below. If a workflow ever has to react to an event, signed webhooks (HMAC signature and timestamp, rejected if older than a few minutes) would be a new target.
 
 **What n8n does**
 
@@ -163,6 +163,21 @@ PostgreSQL is the source of truth; n8n reacts to events the app publishes and ca
 - Daily digest to the business owner.
 
 **How n8n asks for an email (Phase 4b-1).** The internal API is a separate process that only the private network reaches. n8n reads a due list (ids only, across tenants) and sends each item back. The backend checks every rule, stores one answer per booking and kind, and sends through the outbox and the email worker, which checks the rules again. Refusals carry a reason code. Follow-ups respect quiet hours (21:00 to 09:00 in the tenant's timezone) and one-click unsubscribing (RFC 8058); review requests go to every customer alike, at most once in 90 days.
+
+**How the polling runs (Phase 4b-2).** Four small workflows, one per kind: reminders every 5 minutes, the other three every 15. Each calls one shared workflow, which reads the whole due list and sends the items back one at a time.
+
+- A refusal is a normal answer. Timeouts, 429 and 5xx are tried 3 times with a pause; an item that still fails does not stop the others, but the run ends as failed. A 401 stops the run at once, and so do 5 requests in a row without any answer. Whatever was not sent is still due at the next poll.
+- Two runs at once are harmless: the stored answer per booking and kind decides, not n8n.
+- CI checks what is in the workflow files, and runs them in the pinned n8n against the real internal API with injected faults (`infra/n8n/check`).
+
+**Alarms to the operator** (`OPERATOR_EMAIL`), because emails that stay away are noticed by nobody:
+
+| Alarm | Raised by | Limit | Blind when |
+| --- | --- | --- | --- |
+| A workflow failed | n8n's error workflow calls the internal API: ids only, no error text | One per workflow per hour | n8n is down, or its credential is refused |
+| Nobody polls | The publisher, once a minute: no complete poll for 30 minutes (60 for the slower three) | One per outage, one on recovery; kinds found together share an email; none in a publisher's first 20 minutes | No publisher runs for 20 minutes at a stretch |
+
+If the database, Redis, the publisher, the email worker or the email provider is down, neither arrives. That takes monitoring from outside (Phase 8).
 
 **Integrations with a customer's own account run in our backend, not in n8n:** Google Calendar sync, spreadsheet export, CRM push. They need each business's own tokens for its own accounts.
 
@@ -174,10 +189,12 @@ PostgreSQL is the source of truth; n8n reacts to events the app publishes and ca
 
 **Rules for n8n**
 
-- Runs on a private network, not exposed to the internet except through the signed webhook route on the reverse proxy.
+- Reaches the internal API and nothing else: not PostgreSQL, Redis, the public API, the host or the internet. Its Docker networks are internal and isolated, and n8n's own request filter allows one host name. A check from inside the container proves it.
+- Nothing on the internet reaches n8n. The editor listens on the server's loopback, behind a small forwarder, and is used through an SSH tunnel.
+- Loads only the node types our workflows use; no code, command, file or SSH nodes, no community nodes, no public API.
 - Calls the API with a scoped service credential that cannot cross tenants without an explicit tenant id, and every call is logged.
 - Workflows are exported as JSON and stored in the repository; changes go through review.
-- Credentials live in n8n's encrypted store with a managed encryption key.
+- The one credential lives in n8n's encrypted store, limited to the internal API's host. The encryption key is kept apart from the backups.
 - Licence: the Community edition (Sustainable Use License) lets us run workflows **we** build behind our product. It does not let customers build or configure workflows through our product, in any interface. By n8n's [licence FAQ](https://docs.n8n.io/n8n-community-license/community-license/license-faq) (read 2026-12-25), the test is who controls the workflow logic, not whose credentials are used; so keeping customers' credentials out of n8n is our own security decision, not a licence duty. Ask license@n8n.io before any use the FAQ does not clearly cover.
 
 **Reliability rules for all jobs**
@@ -333,7 +350,7 @@ The platform stores customers' phone numbers, names, appointment details and con
 
 | Failure | Expected behaviour |
 | --- | --- |
-| n8n down | Bookings, login and recovery continue; reminders catch up from the due lists |
+| n8n down | Bookings, login and recovery continue; the operator gets an email after 30 to 60 minutes; reminders catch up from the due lists |
 | Email provider down | Jobs retry; recovery emails delayed, not lost; alert after repeated failures |
 | WhatsApp API errors | Retry transient errors; surface permanent ones to staff |
 | Language model slow or down | Fall back to a simpler reply and offer handoff; voice calls say so and take a message |
@@ -418,7 +435,7 @@ Voice comes after the chat agent because it reuses the same tools and guardrails
 | 1 Foundation | Repository, Docker Compose, schema, tenants, row-level security, CI | Migrations, containers, how tenant isolation fails and how to test it |
 | 2 Auth and email | Signup, login, recovery, email queue, provider webhooks | Token design, hashing, queues and retries, deliverability |
 | 3 Bookings | Services, availability, booking rules, dashboard calendar, public booking page | Constraints, timezones, TypeScript and Next.js |
-| 4 Events and n8n | Outbox, publisher, signed webhooks, reminder workflows | Event-driven design, idempotency, HMAC signatures |
+| 4 Events and n8n | Outbox, publisher, internal API, reminder workflows, alarms | Event-driven design, idempotency, network isolation, dead man's switches |
 | 5 WhatsApp chat | Webhook intake, sending, templates, consent, inbox | Third-party platform rules, rate limits, status tracking |
 | 6 AI agent | Tool layer, guardrails, memory, evaluation set | Agent safety, prompt injection, measuring model quality |
 | 7 Voice agent | Voice gateway, WebRTC audio, speech pipeline, handoff | Real-time systems, latency, consent and recording rules |

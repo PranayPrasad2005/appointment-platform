@@ -13,7 +13,8 @@ How a job moves (all Redis keys):
 Job kinds: "email" (render a template and send it), "booking_email" (check the
 booking again, then render and send; see booking/emails.py), "automation_email" (the
 same for reminders, follow-ups and summaries; automation/emails.py; it may also wait
-in the delayed set for the end of quiet hours) and "password_reset_requested"
+in the delayed set for the end of quiet hours), "operator_email" (an alarm for
+OPERATOR_EMAIL; automation/alarms.py) and "password_reset_requested"
 (look up the address; for an account, create a reset token and queue a
 reset_password email; for no account, do nothing).
   lock:email-worker       held by the one running worker (see WorkerLock).
@@ -47,9 +48,10 @@ from sqlalchemy import text
 from ..auth import service as auth_service
 from ..automation import emails as automation_emails
 from ..booking import emails as booking_emails
+from ..config import settings
 from ..db import tenant_session, user_session
 from ..queue import EMAIL_QUEUE, redis_client
-from .jobs import AUTOMATION_EMAIL, BOOKING_EMAIL, PASSWORD_RESET_REQUESTED, queue_reset_email
+from .jobs import AUTOMATION_EMAIL, BOOKING_EMAIL, OPERATOR_EMAIL, PASSWORD_RESET_REQUESTED, queue_reset_email
 from .providers import (
     AlreadyAcceptedError,
     EmailMessage,
@@ -233,6 +235,8 @@ class EmailWorker:
             return self._checked_email(raw, booking_emails.EmailRequest, booking_emails.prepare)
         if kind == AUTOMATION_EMAIL:
             return self._checked_email(raw, automation_emails.MessageRequest, automation_emails.prepare)
+        if kind == OPERATOR_EMAIL:
+            return self._operator_email(raw)
         return self._send_email(raw)
 
     def _reset_requested(self, raw: str) -> str:
@@ -300,6 +304,19 @@ class EmailWorker:
         if outcome == "sent":
             booking_emails.count_sent(decision)
         return outcome
+
+    def _operator_email(self, raw: str) -> str:
+        """An alarm for the operator. It concerns no user and no business, so no log table has a
+        row for it: the "done" marker in Redis is what recognises a job that was queued twice."""
+        try:
+            job = json.loads(raw)
+            done, template, context = DONE_PREFIX + job["id"], job["payload"]["template"], job["payload"]["context"]
+        except (ValueError, KeyError, TypeError, AttributeError) as exc:
+            return self._dead({}, f"malformed job: {exc!r}")
+        if self.r.exists(done):
+            log.info("operator email %s already sent, skipping", job["id"])
+            return "skipped"
+        return self._deliver(job, _with_recipient(job, template, settings.operator_email), context)
 
     def _send_email(self, raw: str) -> str:
         try:
@@ -385,7 +402,7 @@ class EmailWorker:
 
     def _record(
         self,
-        owner: tuple[str, uuid.UUID],
+        owner: tuple[str, uuid.UUID] | None,
         job: dict,
         status: str,
         attempts: int,
@@ -393,6 +410,8 @@ class EmailWorker:
         error: str | None = None,
     ) -> None:
         """Upsert this job's row in its owner's log. A failure here never blocks sending."""
+        if owner is None:
+            return  # an operator email
         if "to" not in job["payload"]:
             return  # a booking email that failed before anyone knew its address
         column, owner_id = owner

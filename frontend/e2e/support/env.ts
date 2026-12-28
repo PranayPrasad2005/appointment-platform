@@ -35,6 +35,7 @@ export function backendEnv(secret: string): Record<string, string> {
     JWT_SECRET: secret,
     UNSUBSCRIBE_SECRET: `unsubscribe-${secret}`,
     API_PUBLIC_URL: API_URL,
+    OPERATOR_EMAIL: "operator@e2e.example",
     DATABASE_URL: APP_DATABASE_URL,
     MIGRATE_DATABASE_URL: OWNER_DATABASE_URL,
     REDIS_URL,

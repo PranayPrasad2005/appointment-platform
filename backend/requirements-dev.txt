@@ -4,3 +4,5 @@
 -r requirements.txt
 pytest==9.2.0
 ruff==0.17.7
+# Reads docker-compose.yml in tests/test_n8n_workflows.py.
+pyyaml==6.0.5

@@ -1,0 +1,11 @@
+Subject: Automatic emails have stopped
+
+Hello,
+
+n8n has stopped asking for these kinds of automatic email, so none of them are being sent:
+
+$kinds
+
+Check that the n8n and internal-api containers are running, that the workflows are published, and that the credential in n8n is valid.
+
+You get one email per outage, and one when it is over.

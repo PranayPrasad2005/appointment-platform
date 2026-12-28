@@ -1,0 +1,556 @@
+{
+  "id": "autoSendDue00001",
+  "name": "Automation: send due messages",
+  "nodes": [
+    {
+      "parameters": {
+        "workflowInputs": {
+          "values": [
+            {
+              "name": "kind"
+            }
+          ]
+        }
+      },
+      "id": "253a2ef0-119d-5372-a890-c015bc7ee76d",
+      "name": "When called",
+      "type": "n8n-nodes-base.executeWorkflowTrigger",
+      "typeVersion": 1.1,
+      "position": [
+        0,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "url": "=http://internal-api:8001/internal/automation/due/{{ $('When called').first().json.kind }}",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "options": {
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 10000,
+          "pagination": {
+            "pagination": {
+              "parameters": {
+                "parameters": [
+                  {
+                    "type": "qs",
+                    "name": "after",
+                    "value": "={{ $response?.body?.next ?? '00000000-0000-0000-0000-000000000000' }}"
+                  }
+                ]
+              },
+              "paginationCompleteWhen": "other",
+              "completeExpression": "={{ $response.statusCode !== 200 || !$response.body.next }}"
+            }
+          }
+        }
+      },
+      "id": "076e6ed2-259c-5902-9d8f-6e7056c5f68d",
+      "name": "Read the due list",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        220,
+        0
+      ],
+      "credentials": {
+        "httpBearerAuth": {
+          "id": "autoInternalApi1",
+          "name": "internal-api"
+        }
+      },
+      "onError": "continueRegularOutput",
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "589e88fd-543b-5b0b-aedf-e637571cb0e8",
+              "name": "status",
+              "value": "={{ $('Read the due list').last().json.statusCode ?? 0 }}",
+              "type": "number"
+            },
+            {
+              "id": "0599728e-dd23-5ae3-a167-0069566f2ca3",
+              "name": "attempt",
+              "value": "={{ $runIndex + 1 }}",
+              "type": "number"
+            },
+            {
+              "id": "870285ce-3133-5db8-b3ea-296139b70faf",
+              "name": "items",
+              "value": "={{ $('Read the due list').all().flatMap((page) => page.json.body?.items ?? []) }}",
+              "type": "array"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "2fc6a41a-6ad4-50cf-b0b8-8c71b342e64e",
+      "name": "List outcome",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        440,
+        0
+      ],
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 3,
+        "output": "={{ $json.status === 200 ? 0 : ($json.status === 0 || $json.status === 429 || $json.status >= 500) && $json.attempt < 3 ? 1 : 2 }}"
+      },
+      "id": "fe28c8ee-47a7-5ed0-b06c-449601f6352e",
+      "name": "List: go on?",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        660,
+        0
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 5
+      },
+      "id": "66a2b9a5-a928-5c31-96f4-8cacbdd87354",
+      "name": "Pause, then read again",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        880,
+        140
+      ]
+    },
+    {
+      "parameters": {
+        "errorMessage": "=The due list could not be read: status {{ $json.status }} (0: no answer)"
+      },
+      "id": "12129dd6-39ef-58d4-9914-ca60e03c88c2",
+      "name": "Stop: no list",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        880,
+        300
+      ]
+    },
+    {
+      "parameters": {
+        "fieldToSplitOut": "items",
+        "options": {}
+      },
+      "id": "d20af046-e1c0-5817-bee1-dce7c50f2197",
+      "name": "Each item",
+      "type": "n8n-nodes-base.splitOut",
+      "typeVersion": 1,
+      "position": [
+        880,
+        -60
+      ]
+    },
+    {
+      "parameters": {
+        "options": {}
+      },
+      "id": "9220894b-1fc3-54bd-b2a8-ef5212b0445d",
+      "name": "One at a time",
+      "type": "n8n-nodes-base.splitInBatches",
+      "typeVersion": 3,
+      "position": [
+        1100,
+        -60
+      ]
+    },
+    {
+      "parameters": {
+        "method": "POST",
+        "url": "http://internal-api:8001/internal/automation/messages",
+        "authentication": "genericCredentialType",
+        "genericAuthType": "httpBearerAuth",
+        "sendBody": true,
+        "specifyBody": "json",
+        "jsonBody": "={{ JSON.stringify($('One at a time').last(1).json) }}",
+        "options": {
+          "redirect": {
+            "redirect": {
+              "followRedirects": false
+            }
+          },
+          "response": {
+            "response": {
+              "fullResponse": true,
+              "neverError": true
+            }
+          },
+          "timeout": 10000
+        }
+      },
+      "id": "baf5859e-1060-5413-8eb2-cfee108a2b0f",
+      "name": "Send it back",
+      "type": "n8n-nodes-base.httpRequest",
+      "typeVersion": 4.5,
+      "position": [
+        1320,
+        40
+      ],
+      "credentials": {
+        "httpBearerAuth": {
+          "id": "autoInternalApi1",
+          "name": "internal-api"
+        }
+      },
+      "onError": "continueRegularOutput"
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "c93e0db2-775c-5d07-8203-ddb3c63f5f0b",
+              "name": "item",
+              "value": "={{ $('One at a time').last(1).json.booking_id ?? $('One at a time').last(1).json.tenant_id }}",
+              "type": "string"
+            },
+            {
+              "id": "686be5b3-57aa-56db-acc8-8f0d70d630c1",
+              "name": "status",
+              "value": "={{ $json.statusCode ?? 0 }}",
+              "type": "number"
+            },
+            {
+              "id": "ae1a4dab-1312-560e-8c8d-6115d6d96f06",
+              "name": "attempt",
+              "value": "={{ ($('Outcome').isExecuted ? $('Outcome').last().json.item : null) === ($('One at a time').last(1).json.booking_id ?? $('One at a time').last(1).json.tenant_id) ? $('Outcome').last().json.attempt + 1 : 1 }}",
+              "type": "number"
+            },
+            {
+              "id": "2fbc5b0b-a03f-56b3-a68e-afa4145f82cd",
+              "name": "no_answer_in_a_row",
+              "value": "={{ $json.statusCode ? 0 : ($('Outcome').isExecuted ? $('Outcome').last().json.no_answer_in_a_row : 0) + 1 }}",
+              "type": "number"
+            },
+            {
+              "id": "aa271633-9c9b-5945-a390-abc38072ddf4",
+              "name": "failed_before",
+              "value": "={{ $('Failed for good').isExecuted ? $('Failed for good').last().json.failed : 0 }}",
+              "type": "number"
+            }
+          ]
+        },
+        "options": {}
+      },
+      "id": "4e93df9a-eb36-52ee-89f6-1a98783dfa3c",
+      "name": "Outcome",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1540,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 4,
+        "output": "={{ $json.status === 200 ? 0 : $json.status === 401 || $json.no_answer_in_a_row >= 5 ? 3 : ($json.status === 0 || $json.status === 429 || $json.status >= 500) && $json.attempt < 3 && $json.failed_before < 3 ? 1 : 2 }}"
+      },
+      "id": "e69c3025-4676-57ac-81cc-cc54b28e8bf2",
+      "name": "Item: go on?",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        1760,
+        40
+      ]
+    },
+    {
+      "parameters": {
+        "amount": 5
+      },
+      "id": "b4306922-b7a9-5028-8a25-2ad180c2d172",
+      "name": "Pause, then send again",
+      "type": "n8n-nodes-base.wait",
+      "typeVersion": 1.1,
+      "position": [
+        1980,
+        200
+      ]
+    },
+    {
+      "parameters": {
+        "assignments": {
+          "assignments": [
+            {
+              "id": "8a77400e-9d8a-5975-9160-2e9fd77ae8de",
+              "name": "failed",
+              "value": "={{ $runIndex + 1 }}",
+              "type": "number"
+            }
+          ]
+        },
+        "options": {},
+        "includeOtherFields": true
+      },
+      "id": "e29867e0-70aa-5c05-a18f-72a1f5530ad4",
+      "name": "Failed for good",
+      "type": "n8n-nodes-base.set",
+      "typeVersion": 3.4,
+      "position": [
+        1980,
+        360
+      ]
+    },
+    {
+      "parameters": {
+        "errorMessage": "=Stopped at once: status {{ $json.status }}, {{ $json.no_answer_in_a_row }} requests in a row without an answer. The next run sends the rest."
+      },
+      "id": "da9d789c-0c92-5f69-b7ee-1741addddd24",
+      "name": "Stop: refused or no answer",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        1980,
+        520
+      ]
+    },
+    {
+      "parameters": {
+        "mode": "expression",
+        "numberOutputs": 2,
+        "output": "={{ $('Failed for good').isExecuted ? 1 : 0 }}"
+      },
+      "id": "f27a3e86-3fd2-5fbc-8ba7-b746fec3a938",
+      "name": "Did any fail?",
+      "type": "n8n-nodes-base.switch",
+      "typeVersion": 3.2,
+      "position": [
+        1320,
+        -200
+      ],
+      "executeOnce": true
+    },
+    {
+      "parameters": {
+        "errorMessage": "={{ $('Failed for good').last().json.failed }} of the items could not be sent. The next run tries them again."
+      },
+      "id": "6cf1fdb5-f004-56fc-857b-537c4e8c1e12",
+      "name": "Stop: some failed",
+      "type": "n8n-nodes-base.stopAndError",
+      "typeVersion": 1,
+      "position": [
+        1540,
+        -200
+      ]
+    }
+  ],
+  "connections": {
+    "When called": {
+      "main": [
+        [
+          {
+            "node": "Read the due list",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Read the due list": {
+      "main": [
+        [
+          {
+            "node": "List outcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List outcome": {
+      "main": [
+        [
+          {
+            "node": "List: go on?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "List: go on?": {
+      "main": [
+        [
+          {
+            "node": "Each item",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Pause, then read again",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Stop: no list",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pause, then read again": {
+      "main": [
+        [
+          {
+            "node": "Read the due list",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Each item": {
+      "main": [
+        [
+          {
+            "node": "One at a time",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "One at a time": {
+      "main": [
+        [
+          {
+            "node": "Did any fail?",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Send it back",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Send it back": {
+      "main": [
+        [
+          {
+            "node": "Outcome",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Outcome": {
+      "main": [
+        [
+          {
+            "node": "Item: go on?",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Item: go on?": {
+      "main": [
+        [
+          {
+            "node": "One at a time",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Pause, then send again",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Failed for good",
+            "type": "main",
+            "index": 0
+          }
+        ],
+        [
+          {
+            "node": "Stop: refused or no answer",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Pause, then send again": {
+      "main": [
+        [
+          {
+            "node": "Send it back",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Failed for good": {
+      "main": [
+        [
+          {
+            "node": "One at a time",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    },
+    "Did any fail?": {
+      "main": [
+        [],
+        [
+          {
+            "node": "Stop: some failed",
+            "type": "main",
+            "index": 0
+          }
+        ]
+      ]
+    }
+  },
+  "settings": {
+    "executionOrder": "v1",
+    "timezone": "Etc/UTC",
+    "callerPolicy": "workflowsFromAList",
+    "callerIds": "autoReminder0001,autoReview000001,autoNoShow000001,autoSummary00001"
+  }
+}

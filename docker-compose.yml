@@ -52,6 +52,96 @@ services:
       postgres: {condition: service_healthy}
       redis: {condition: service_started}
     restart: unless-stopped
+    networks: [default, automation]
+  # Asks the internal API every few minutes which emails are due (infra/n8n/workflows).
+  # It decides nothing, and reaches nothing but internal-api: see "networks" below.
+  n8n:
+    image: n8nio/n8n:3.7.6@sha256:159f0a34add1ebc16dfc788997f2c2d7efafc505527ce735564245520df7d7b4
+    env_file: infra/n8n/.env  # N8N_ENCRYPTION_KEY and nothing else; never our .env
+    environment:
+      # The editor's address, for its links. Loopback only, so plain http is right here.
+      N8N_EDITOR_BASE_URL: http://localhost:5678
+      N8N_PROXY_HOPS: "1"
+      GENERIC_TIMEZONE: Etc/UTC
+      N8N_ENFORCE_SETTINGS_FILE_PERMISSIONS: "true"
+      # Requests from workflows: every address is blocked, one name is allowed.
+      N8N_SSRF_PROTECTION_ENABLED: "true"
+      N8N_SSRF_BLOCKED_IP_RANGES: default,0.0.0.0/0,::/0
+      N8N_SSRF_ALLOWED_HOSTNAMES: internal-api
+      # Only the nodes our workflows use are loaded. NODES_EXCLUDE replaces n8n's own
+      # list, so it repeats it; it still holds if NODES_INCLUDE is ever loosened.
+      NODES_INCLUDE: >-
+        ["n8n-nodes-base.scheduleTrigger", "n8n-nodes-base.executeWorkflow",
+        "n8n-nodes-base.executeWorkflowTrigger", "n8n-nodes-base.errorTrigger",
+        "n8n-nodes-base.httpRequest", "n8n-nodes-base.set", "n8n-nodes-base.switch",
+        "n8n-nodes-base.splitOut", "n8n-nodes-base.splitInBatches",
+        "n8n-nodes-base.wait", "n8n-nodes-base.stopAndError"]
+      NODES_EXCLUDE: >-
+        ["n8n-nodes-base.executeCommand", "n8n-nodes-base.localFileTrigger",
+        "n8n-nodes-base.readWriteFile", "n8n-nodes-base.ssh", "n8n-nodes-base.code",
+        "n8n-nodes-base.git", "n8n-nodes-base.ftp"]
+      N8N_BLOCK_ENV_ACCESS_IN_NODE: "true"
+      N8N_BLOCK_FILE_ACCESS_TO_N8N_FILES: "true"
+      N8N_PYTHON_ENABLED: "false"
+      N8N_COMMUNITY_PACKAGES_ENABLED: "false"
+      # No other way in than the editor.
+      N8N_PUBLIC_API_DISABLED: "true"
+      N8N_PUBLIC_API_SWAGGERUI_DISABLED: "true"
+      N8N_MCP_MANAGED_BY_ENV: "true"
+      N8N_MCP_ACCESS_ENABLED: "false"
+      N8N_INSTANCE_AI_ENABLED: "false"
+      # Nothing to n8n's servers (the network would not let it through either).
+      N8N_DIAGNOSTICS_ENABLED: "false"
+      N8N_DIAGNOSTICS_CONFIG_FRONTEND: ""
+      N8N_DIAGNOSTICS_CONFIG_BACKEND: ""
+      EXTERNAL_FRONTEND_HOOKS_URLS: ""
+      N8N_VERSION_NOTIFICATIONS_ENABLED: "false"
+      N8N_TEMPLATES_ENABLED: "false"
+      # History: 7 days, at most 5000 runs. It holds ids and reason codes only.
+      EXECUTIONS_DATA_PRUNE: "true"
+      EXECUTIONS_DATA_MAX_AGE: "168"
+      EXECUTIONS_DATA_PRUNE_MAX_COUNT: "5000"
+    volumes:
+      - n8n_data:/home/node/.n8n
+      - ./infra/n8n/workflows:/workflows:ro  # for infra/n8n/import.ps1
+    # In memory only: infra/n8n/credential.ps1 passes the service token through here.
+    tmpfs: [/tmp]
+    cap_drop: [ALL]
+    security_opt: ["no-new-privileges:true"]
+    healthcheck:
+      test: ["CMD", "node", "-e", "fetch('http://127.0.0.1:5678/healthz/readiness').then(r => process.exit(r.ok ? 0 : 1), () => process.exit(1))"]
+      interval: 5s
+      timeout: 5s
+      retries: 30
+    depends_on:
+      internal-api: {condition: service_started}
+    restart: unless-stopped
+    networks: [automation, n8n-editor]
+  # The only door to n8n, on this computer's loopback: http://localhost:5678. A network that
+  # can publish a port can also reach every port this computer publishes, Postgres and Redis
+  # among them. So n8n itself has no such network, and this forwards to it.
+  n8n-editor:
+    image: caddy:2.11.9@sha256:ba5419d52b77fc3e52d78418342ed27f009d9d36dbae790d12a5dfbbde1b4ab7
+    command: ["caddy", "reverse-proxy", "--from", ":5678", "--to", "n8n:5678"]
+    ports: ["127.0.0.1:5678:5678"]  # never without 127.0.0.1
+    read_only: true
+    tmpfs: [/data, /config]
+    cap_drop: [ALL]
+    cap_add: [NET_BIND_SERVICE]  # the image's caddy binary does not start without it
+    security_opt: ["no-new-privileges:true"]
+    depends_on: [n8n]
+    restart: unless-stopped
+    networks: [n8n-editor, n8n-editor-port]
+networks:
+  # "internal": no way out. "isolated": not even to this computer, which an internal
+  # network otherwise still reaches. infra/n8n/isolation.mjs checks both from inside n8n.
+  automation: &isolated
+    internal: true
+    driver_opts:
+      com.docker.network.bridge.gateway_mode_ipv4: isolated
+  n8n-editor: *isolated
+  n8n-editor-port:
 volumes:
   pgdata:
   redisdata:
+  n8n_data:

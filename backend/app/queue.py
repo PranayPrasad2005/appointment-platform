@@ -40,6 +40,22 @@ def enqueue(queue: str, kind: str, payload: dict) -> str:
     return job_id
 
 
+# The marker and the job together: a crash cannot leave a marker without a job.
+_ENQUEUE_ONCE = """
+if redis.call('SET', KEYS[1], '1', 'NX', 'EX', ARGV[1]) then
+  redis.call('LPUSH', KEYS[2], ARGV[2])
+  return 1
+end
+return 0
+"""
+
+
+def enqueue_once(marker: str, seconds: int, queue: str, kind: str, payload: dict) -> bool:
+    """Push a job unless one was pushed under the same marker in the last `seconds`."""
+    job = _job(kind, payload, str(uuid.uuid4()))
+    return bool(redis_client().eval(_ENQUEUE_ONCE, 2, marker, queue, seconds, job))
+
+
 def enqueue_all(queue: str, kind: str, jobs: list[tuple[uuid.UUID, dict]]) -> None:
     """Push several (job id, payload) pairs in one command: all of them or none.
 

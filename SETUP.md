@@ -85,7 +85,13 @@ cd backend
 alembic upgrade head
 alembic current
 ```
-`alembic upgrade head` prints one `Running upgrade` line for each migration it applies (on a Phase 2 database: `0006 -> 0007` up to `0014 -> 0015`; if you followed the earlier steps, just `0014 -> 0015`). `alembic current` should print `0015 (head)`. The migrations, in order:
+`alembic upgrade head` prints one `Running upgrade` line for each migration it applies: on a new database from ` -> 0001` up to `0015 -> 0016`, on an older one only what is missing, and none if it is up to date. For example:
+```
+INFO alembic.runtime.migration Context impl PostgresqlImpl.
+INFO alembic.runtime.migration Will assume transactional DDL.
+INFO alembic.runtime.migration Running upgrade 0015 -> 0016, Dead man's switch for the automation: ...
+```
+The first two lines come with every command and are no problem. `alembic current` should print `0016 (head)`. The migrations, in order:
 
 | Migration | What it adds |
 | --- | --- |
@@ -104,6 +110,7 @@ alembic current
 | 0013 | `invitations`, `auth_find_invitation` and `auth_consume_invitation` (owned by `auth_lookup`), and the `member.*` outbox events |
 | 0014 | `outbox_deliveries`, the publisher's functions (owned by `outbox_relay`) and the cleanup's (owned by `maintenance`), booking email settings |
 | 0015 | Automatic emails: their settings, `automated_messages`, `email_unsubscribes`, `service_credentials`, `bookings.status_changed_at`, and the functions owned by `automation` |
+| 0016 | When n8n last read each due list, and the operator's alarms |
 
 To look inside: `docker compose exec postgres psql -U owner -d platform -c "\dt"`.
 
@@ -228,7 +235,7 @@ The tests create their own throwaway database (`platform_test`), so they need th
 $env:TEST_OWNER_URL="postgresql+psycopg://owner:owner_password@localhost:5432/platform_test"
 pytest -q
 ```
-Expected: `1013 passed` (about a minute and a half). Lint: `ruff check .`, expected `All checks passed!`. Both tools come from `requirements-dev.txt` (step 4).
+Expected: `1017 passed` (about two minutes). The tests do not read `backend\.env`, so your own settings there cannot change a result; variables set in the terminal (`$env:...`) still count. Lint: `ruff check .`, expected `All checks passed!`. Both tools come from `requirements-dev.txt` (step 4).
 
 ## 9b. Run the web app (Phase 3b)
 The Hourloom web app lives in `frontend/` (Next.js, TypeScript). It talks to the API from step 6, which must be running, and it shows the emails from step 7's worker as links you can open.
@@ -412,7 +419,7 @@ $b = Invoke-WebRequest -Method Post -Uri "$api/bookings" -Headers $auth -Content
 21. Device toolbar (Ctrl+Shift+M), a phone about 390px wide, as the owner. Calendar day view shows one column with a **Team member** switcher above it; switching changes the column and `staff=` in the address. The drawer rises from the bottom.
 22. Leave Today open in one tab, make a booking in another tab (or with PowerShell step 5). Expected: within 60 seconds, or as soon as you switch back to the tab, the new booking appears without reloading.
 
-**Checks** in `frontend`: `npm run lint`, `npm run typecheck`, `npm test` (expected `Tests  372 passed`), `npm run build`, and `npm run api:types` followed by `git status` (no change). In `backend`: `pytest -q` (expected `1013 passed`) and `ruff check .`.
+**Checks** in `frontend`: `npm run lint`, `npm run typecheck`, `npm test` (expected `Tests  376 passed`), `npm run build`, and `npm run api:types` followed by `git status` (no change). In `backend`: `pytest -q` (expected `1017 passed`) and `ruff check .`.
 
 ## 9e. Public booking pages (Phase 3b step 3)
 Customers now book at `http://localhost:3000/book/<your-slug>` and manage their booking from the link they get. Start the API (step 6) and the web app (9b); the email worker and the publisher are needed only for the emails (9i). **No migration** is needed: `GET /public/{slug}` gained two read-only fields (`country_code`, `calling_code`). After pulling, run `npm ci` in `frontend` once, and add `NEXT_PUBLIC_APP_URL=http://localhost:3000` to `frontend\.env.local` (see `.env.example`).
@@ -463,10 +470,10 @@ npm run dev -- -H 0.0.0.0
 5. Share the link to yourself on WhatsApp from the phone to see the preview. (WhatsApp's servers cannot reach your PC, so a preview with title and description only appears once the app is deployed on a public address; locally you see a plain link.)
 6. **Afterwards:** Ctrl+C in both terminals, and set `.env.local` back to `http://localhost:8000` and `http://localhost:3000`. The `$env:` values disappear when you close the terminals.
 
-**Checks** in `frontend`: `npm run lint`, `npm run typecheck`, `npm test` (expected `Tests  372 passed`), `npm run build` (lists `/book/[slug]` and `/book/[slug]/manage`), and `npm run api:types` followed by `git status` (no change). In `backend`: `pytest -q` (expected `1013 passed`) and `ruff check .`.
+**Checks** in `frontend`: `npm run lint`, `npm run typecheck`, `npm test` (expected `Tests  376 passed`), `npm run build` (lists `/book/[slug]` and `/book/[slug]/manage`), and `npm run api:types` followed by `git status` (no change). In `backend`: `pytest -q` (expected `1017 passed`) and `ruff check .`.
 
 ## 9f. End-to-end tests (Phase 3b step 4)
-Nine journeys, and tests of forms before JavaScript has loaded, in a real browser (Chromium) against the real stack: a migrated database, the API, the email worker, the publisher and the production build of the web app. One command prepares and starts all of it, and stops it at the end.
+Ten journeys, and tests of forms before JavaScript has loaded, in a real browser (Chromium) against the real stack: a migrated database, the API, the email worker, the publisher and the production build of the web app. One command prepares and starts all of it, and stops it at the end.
 
 You need Docker Desktop running and the venv from step 4. The tests use their own ports (3100 and 8100), database (`platform_e2e`) and Redis database (14), so your development data is safe and `npm run dev` can stay open.
 
@@ -491,7 +498,7 @@ database platform_e2e recreated and migrated, Redis database emptied
 ...
 > End-to-end tests
 Running 15 tests using 1 worker
-  15 passed
+  16 passed
 ```
 Lines starting with `[api]`, `[worker]`, `[publisher]` or `[web]` are the servers' own output.
 
@@ -549,7 +556,7 @@ You need `you@example.com` from 9c, with Asha and Ben on the team. Use a normal 
 
 **Limits:** 20 invitation emails a day per business (resends count), 3 resends a day per invitation, 5 a day to one address across all businesses.
 
-**Checks** in `frontend`: `npm run lint`, `npm run typecheck`, `npm test` (expected `Tests  372 passed`), `npm run build`, `npm run e2e` (expected `15 passed`), and `npm run api:types` followed by `git status` (no change). In `backend`: `pytest -q` (expected `1013 passed`) and `ruff check .`.
+**Checks** in `frontend`: `npm run lint`, `npm run typecheck`, `npm test` (expected `Tests  376 passed`), `npm run build`, `npm run e2e` (expected `16 passed`), and `npm run api:types` followed by `git status` (no change). In `backend`: `pytest -q` (expected `1017 passed`) and `ruff check .`.
 
 ## 9h. A new business with an existing account (Phase 3b step 6)
 There is no migration. Restart the API and the worker, and run `npm run dev` as before. You need `you@example.com` and `ben@example.com` from 9g.
@@ -1126,7 +1133,6 @@ git push
 | `connection refused` on 5432 or 6379 | Containers are not up; run `docker compose ps`, then `docker compose up -d postgres redis` |
 | `ports are not available: exposing port TCP 127.0.0.1:6379` (or 5432, 8000) | Containers from before the ports were limited to your computer were still running (step 3): run the same `docker compose up` again. If it stays, another program uses the port: `Get-NetTCPConnection -LocalPort 6379 -State Listen` |
 | `cannot assign requested address` for `[::1]` when a container starts | IPv6 is switched off on this computer or server: switch it on for the loopback interface |
-| `test_grace_after_a_start_holds_silence_but_not_recovery` fails with `assert 0 == 20` | `SILENCE_ALARM_GRACE_MINUTES=0` is still in `backend\.env` from 9k, step 2: take it out, or run `$env:SILENCE_ALARM_GRACE_MINUTES="20"` before `pytest` |
 | `role auth_lookup is missing: run infra/postgres/roles.sql` or `role public_lookup is missing: ...` | Your database is older than that role; run the `roles.sql` commands at the start of step 5, then `alembic upgrade head` again |
 | `role "app_user" does not exist` | The database volume was created before `roles.sql` existed; run the `roles.sql` commands in step 5, or `docker compose down -v` and start again (deletes local data) |
 | Migration 0009 fails: `column "phone" of relation "customers" contains null values` | Old test customers have no phone. Delete them (`docker compose exec -T postgres psql -U owner -d platform -c "DELETE FROM customers WHERE phone IS NULL"`), or give each one a phone in `+<country><number>` form, then run `alembic upgrade head` again |
@@ -1160,7 +1166,6 @@ git push
 | Phone: the page does not load at `http://192.168.x.x:3000` | The dev server is not listening on the network (`npm run dev -- -H 0.0.0.0`), the firewall blocked Node (allow it on Private networks), the Wi-Fi profile is Public, or the phone is on another network (guest Wi-Fi, mobile data) |
 | Phone: the page loads but shows no times, and the console says `blocked by CORS policy` | The API does not allow the phone's origin: set `CORS_ORIGINS` with `http://192.168.x.x:3000` and restart uvicorn, and point `NEXT_PUBLIC_API_URL` at `http://192.168.x.x:8000` (restart `npm run dev`) |
 | Phone: the page looks unstyled or nothing responds to taps | The dev server refused its own assets for that address: set `DEV_ALLOWED_ORIGINS` to the IP and restart `npm run dev` |
-| Phone: **Confirm booking** says "Something unexpected happened" and the API's terminal shows no request | Known problem: `crypto.randomUUID`, which makes the idempotency key, exists only on https and `localhost`, not on `http://192.168.x.x`. Everything up to that button can be tested on the phone; do the booking itself on the PC |
 | The manage link points at `localhost` on the phone | Set `APP_BASE_URL=http://192.168.x.x:3000` for the API and restart it, then book again |
 | Dashboard: New booking shows "No open times on this day" | The person has no hours that day, it is time off or a holiday, everything is booked, or (today) the times have passed. Try another day or "Anyone available" |
 | Dashboard: "Your login is not linked to a team member yet" | A staff login sees only its own team member's bookings. An owner or manager opens that person on Team, clicks **Edit** and chooses the login |

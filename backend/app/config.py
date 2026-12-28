@@ -1,3 +1,4 @@
+import os
 import re
 from urllib.parse import urlsplit
 
@@ -14,7 +15,9 @@ DEV_UNSUBSCRIBE_SECRET = "dev-only-insecure-unsubscribe-secret-0123456789"
 
 
 class Settings(BaseSettings):
-    model_config = SettingsConfigDict(env_file=".env", extra="ignore")
+    # SETTINGS_FILE names another file; empty means none. The tests set it to empty, for
+    # themselves and every program they start, so a developer's .env cannot change a result.
+    model_config = SettingsConfigDict(env_file=os.environ.get("SETTINGS_FILE", ".env") or None, extra="ignore")
 
     database_url: str = "postgresql+psycopg://app_user:app_password@localhost:5432/platform"
     migrate_database_url: str = "postgresql+psycopg://owner:owner_password@localhost:5432/platform"

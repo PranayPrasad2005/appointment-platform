@@ -1018,6 +1018,11 @@ Schedule (every 5 or 15 minutes)      one small workflow per kind
 ## Why every published port names an address
 `ports: ["5432:5432"]` means "on every address of this computer", so anyone on the same Wi-Fi could log in to PostgreSQL with the password from this repository; Redis has none. `127.0.0.1` and `[::1]` are the computer talking to itself. Both are there because "localhost" can mean either, and Windows tries `::1` first. Containers do not need published ports: they reach each other over Docker's network. `backend/tests/test_compose_ports.py` reads every Compose file and fails if a port has no loopback address, whichever way it is written.
 
+## Three small things that depended on where they ran
+- **A booking from a phone on the Wi-Fi.** Browsers offer `crypto.randomUUID` only on https and `localhost`, so at `http://192.168.x.x` the page could not make its idempotency key. `frontend/src/lib/random-uuid.ts` then builds the same kind of UUID from `crypto.getRandomValues`, which exists everywhere. ESLint refuses `randomUUID` anywhere else in `src`.
+- **Tests and your own settings.** `app/config.py` reads the file named in `SETTINGS_FILE`, normally `.env`. `tests/conftest.py` sets it to empty, which means no file; the programs that tests start inherit that.
+- **Alembic's messages.** `alembic/env.py` switches on the logging from `alembic.ini` only when the `alembic` command runs it. A program that calls Alembic itself keeps its own logging.
+
 ## Why n8n has no way out
 n8n can run almost anything its editor contains, and it holds a key that opens every business's automation. So it should reach one address only.
 

@@ -19,6 +19,7 @@ APP_URL = os.environ.get("TEST_APP_URL", "postgresql+psycopg://app_user:app_pass
 # Database 15 keeps test jobs away from development data in database 0.
 REDIS_URL = os.environ.get("TEST_REDIS_URL", "redis://localhost:6379/15")
 
+os.environ["SETTINGS_FILE"] = ""  # never read backend/.env (app/config.py)
 os.environ["DATABASE_URL"] = APP_URL
 os.environ["MIGRATE_DATABASE_URL"] = OWNER_URL
 os.environ["REDIS_URL"] = REDIS_URL

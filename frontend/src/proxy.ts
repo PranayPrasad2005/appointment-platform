@@ -10,6 +10,8 @@
  */
 import { NextResponse, type NextRequest } from "next/server";
 
+import { randomUuid } from "@/lib/random-uuid";
+
 const apiOrigin = new URL(process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:8000").origin;
 
 export function buildCsp(nonce: string, isDev: boolean, api: string = apiOrigin): string {
@@ -33,7 +35,7 @@ export function buildCsp(nonce: string, isDev: boolean, api: string = apiOrigin)
 }
 
 export function proxy(request: NextRequest) {
-  const nonce = Buffer.from(crypto.randomUUID()).toString("base64");
+  const nonce = Buffer.from(randomUuid()).toString("base64");
   const csp = buildCsp(nonce, process.env.NODE_ENV === "development");
 
   const requestHeaders = new Headers(request.headers);

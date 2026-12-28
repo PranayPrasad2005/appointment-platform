@@ -19,6 +19,7 @@
  * (src/lib/public/attempt-store.ts).
  */
 import { ApiError } from "../api/errors";
+import { randomUuid } from "../random-uuid";
 
 export const MAX_BUSY_RETRIES = 3;
 
@@ -40,7 +41,7 @@ export interface SubmitOptions {
 const realSleep = (ms: number) => new Promise<void>((resolve) => setTimeout(resolve, ms));
 
 function defaultKey(): string {
-  return crypto.randomUUID(); // 36 characters: within the API's 16-128
+  return randomUuid(); // 36 characters: within the API's 16-128
 }
 
 /** One attempt that may or may not have reached the server: its key and the exact body sent. */

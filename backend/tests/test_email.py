@@ -483,13 +483,22 @@ def test_notification_log_isolated_by_tenant(app_engine, make_tenant):
 # --- single-worker lock -----------------------------------------------------
 
 def start_in_thread(worker):
-    result = {}
+    """Start the worker, and return once it holds the lock and has finished recover().
+
+    The lock alone is too early: recover() comes after it, and would re-queue a job
+    that the test puts into the processing list in between."""
+    started, recover, result = threading.Event(), worker.recover, {}
+
+    def recover_and_tell():
+        moved = recover()
+        started.set()
+        return moved
+
+    worker.recover = recover_and_tell
     thread = threading.Thread(target=lambda: result.update(code=worker.run_forever(install_signals=False)))
     thread.start()
-    deadline = time.monotonic() + 5
-    while redis_client().get(LOCK_KEY) != worker.lock.token:
-        assert time.monotonic() < deadline, "worker never took the lock"
-        time.sleep(0.02)
+    assert started.wait(timeout=5), "worker never started"
+    assert redis_client().get(LOCK_KEY) == worker.lock.token
     return thread, result
 
 

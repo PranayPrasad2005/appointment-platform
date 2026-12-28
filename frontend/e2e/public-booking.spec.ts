@@ -117,6 +117,29 @@ test("a customer abroad books on a phone and cancels with the manage link", asyn
   });
 });
 
+test("a phone without crypto.randomUUID (plain http on the Wi-Fi) can book", async ({ openBrowser }) => {
+  const business = await createReadyBusiness("Insecure");
+  const customer = { name: `Asha ${unique()}`, phone: uniquePhone() };
+  const phone = await openBrowser(PHONE);
+  // The tests run on localhost, where browsers offer it. Take it away before any script runs.
+  await phone.addInitScript(() => Reflect.deleteProperty(Crypto.prototype, "randomUUID"));
+
+  await chooseDay(phone, business, businessDay(3));
+  expect(await phone.evaluate(() => typeof crypto.randomUUID)).toBe("undefined");
+  await slot(phone, "10:00 am").click();
+  await phone.getByLabel("Name").fill(customer.name);
+  await phone.getByLabel("Phone").fill(customer.phone);
+  await phone.getByRole("button", { name: "Continue" }).click();
+  const response = phone.waitForResponse(isBookingPost(business));
+  await phone.getByRole("button", { name: "Confirm booking" }).click();
+  expect((await response).status()).toBe(201);
+  expect(await (await response).request().headerValue("Idempotency-Key")).toMatch(
+    /^[0-9a-f]{8}-[0-9a-f]{4}-4[0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/,
+  );
+  await expect(phone.getByRole("heading", { name: "You’re booked" })).toBeVisible();
+  expect((await listBookings(business)).map((b) => b.customer_name)).toEqual([customer.name]);
+});
+
 test("two customers confirm the same slot: one gets it, the other keeps their details", async ({ openBrowser, watch }) => {
   const business = await createReadyBusiness("Race"); // one person, so one booking per slot
   const day = businessDay(3);

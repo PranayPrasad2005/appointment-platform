@@ -13,6 +13,13 @@ const eslintConfig = defineConfig([
     },
   },
   {
+    files: ["src/**/*.{ts,tsx}"],
+    ignores: ["src/lib/random-uuid.ts"],
+    rules: {
+      "no-restricted-properties": ["error", { property: "randomUUID", message: "Use randomUuid() from @/lib/random-uuid: browsers have no crypto.randomUUID on http://192.168.x.x." }],
+    },
+  },
+  {
     files: ["src/**/*.tsx"],
     rules: {
       "no-restricted-syntax": [

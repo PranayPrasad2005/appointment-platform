@@ -1015,10 +1015,13 @@ Schedule (every 5 or 15 minutes)      one small workflow per kind
 | `app/automation/alarms.py` | Both alarms | One place for "whom do we tell, and how often?" |
 | `app/automation/routes.py` | `POST /alerts`; records a complete poll | |
 
+## Why every published port names an address
+`ports: ["5432:5432"]` means "on every address of this computer", so anyone on the same Wi-Fi could log in to PostgreSQL with the password from this repository; Redis has none. `127.0.0.1` and `[::1]` are the computer talking to itself. Both are there because "localhost" can mean either, and Windows tries `::1` first. Containers do not need published ports: they reach each other over Docker's network. `backend/tests/test_compose_ports.py` reads every Compose file and fails if a port has no loopback address, whichever way it is written.
+
 ## Why n8n has no way out
 n8n can run almost anything its editor contains, and it holds a key that opens every business's automation. So it should reach one address only.
 
-Not sharing a network with PostgreSQL is not enough. Docker Compose publishes PostgreSQL and Redis on your computer, and an ordinary container can reach your computer, and through it those ports. We tried: it could. So n8n's networks are *internal* (no way out) and *isolated* (not even to the computer itself).
+Not sharing a network with PostgreSQL is not enough. Docker Compose publishes PostgreSQL and Redis on your computer (on its loopback addresses only, so no other device can connect), and with Docker Desktop an ordinary container can reach your computer, and through it those ports. We tried: it could, also with loopback only. So n8n's networks are *internal* (no way out) and *isolated* (not even to the computer itself).
 
 Such a network cannot publish a port either, and you need the editor. That is what `n8n-editor` is for: a small Caddy with one foot in n8n's network and one outside, which only forwards http://localhost:5678.
 
@@ -1087,4 +1090,4 @@ A test with a pretend n8n would only test what we believe about n8n. So `infra/n
 4. Two reminder runs overlap. What stops the second email?
 5. Why does the workflow stop after 5 requests without an answer, but not after 5 answers of 500?
 
-Answers: 1) PostgreSQL's port is published on the computer, and an ordinary container can reach the computer. 2) "Nobody polls", after 30 to 60 minutes: the report of the failed run is refused with the same 401. 3) The next check queues the same id with the same content, and the worker finds the marker for that id. 4) The unique row per booking and kind: both runs get the same stored answer, and only the first one made an outbox event. 5) No answer means that nobody is there, for any item. A 500 is an answer, perhaps about this one item only, and the others deserve their try.
+Answers: 1) PostgreSQL's port is published on the computer, and with Docker Desktop an ordinary container can reach it there, although other devices cannot. 2) "Nobody polls", after 30 to 60 minutes: the report of the failed run is refused with the same 401. 3) The next check queues the same id with the same content, and the worker finds the marker for that id. 4) The unique row per booking and kind: both runs get the same stored answer, and only the first one made an outbox event. 5) No answer means that nobody is there, for any item. A 500 is an answer, perhaps about this one item only, and the others deserve their try.

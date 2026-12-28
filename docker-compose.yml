@@ -1,3 +1,6 @@
+# Every published port names a loopback address: without one, Docker listens on all of them
+# and anyone on the same network can connect. Both addresses, because Windows tries ::1 first
+# for "localhost". backend/tests/test_compose_ports.py checks it.
 services:
   postgres:
     image: pgvector/pgvector:pg16
@@ -5,7 +8,7 @@ services:
       POSTGRES_USER: owner
       POSTGRES_PASSWORD: owner_password
       POSTGRES_DB: platform
-    ports: ["5432:5432"]
+    ports: ["127.0.0.1:5432:5432", "[::1]:5432:5432"]
     volumes:
       - pgdata:/var/lib/postgresql/data
       - ./infra/postgres/roles.sql:/docker-entrypoint-initdb.d/01-roles.sql:ro
@@ -16,14 +19,14 @@ services:
   redis:
     image: redis:7
     command: ["redis-server", "--appendonly", "yes"]
-    ports: ["6379:6379"]
+    ports: ["127.0.0.1:6379:6379", "[::1]:6379:6379"]
     volumes: [redisdata:/data]
   api:
     build: ./backend
     env_file: .env
     depends_on:
       postgres: {condition: service_healthy}
-    ports: ["8000:8000"]
+    ports: ["127.0.0.1:8000:8000", "[::1]:8000:8000"]
   email-worker:
     build: ./backend
     command: ["python", "-m", "app.email.worker"]

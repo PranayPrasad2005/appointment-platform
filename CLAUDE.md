@@ -18,7 +18,7 @@ Current state: Phase 1 (foundation), Phase 2 (auth and email, migrations 0002-00
 - Run internal API (what n8n calls): `cd backend && uvicorn app.internal_main:app --host 127.0.0.1 --port 8001`. Its credential: `python -m app.automation.credential create | rotate | list | revoke`
 - n8n: `docker compose up -d --build internal-api n8n n8n-editor` (needs `.env` and `infra/n8n/.env`), editor on http://localhost:5678. In PowerShell: `infra/n8n/credential.ps1` (token from the pipeline), `import.ps1`, `export.ps1`.
 - Check the workflows with the real n8n: `python infra/n8n/check/run.py` (own Compose project `n8n-check`, about 2.5 minutes; `--keep` leaves it running). Only the files: `python infra/n8n/workflows.py check`
-- Tests: `cd backend && pytest -q` (needs `TEST_OWNER_URL=postgresql+psycopg://owner:owner_password@localhost:5432/platform_test` and Redis; tests use Redis DB 15, override with `TEST_REDIS_URL`). One test: `pytest -q tests/test_recovery.py -k concurrent`
+- Tests: `cd backend && pytest -q` (needs `TEST_OWNER_URL=postgresql+psycopg://owner:owner_password@localhost:5432/platform_test` and Redis; tests use Redis DB 15, override with `TEST_REDIS_URL`; `backend/.env` is ignored). One test: `pytest -q tests/test_recovery.py -k concurrent`
 - Lint: `cd backend && ruff check .` (rules in `backend/ruff.toml`; the Ruff version is pinned in `requirements-dev.txt`)
 - Frontend (in `frontend`): `npm ci`, `npm run dev` (http://localhost:3000, API on :8000), `npm run lint`, `npm run typecheck`, `npm test` (Vitest), `npm run build`, `npm run api:types` (regenerates `openapi.json` and `src/lib/api/schema.d.ts` from the backend; commit both).
 - End-to-end: `npm run e2e` in `frontend` (Docker databases running; own ports 3100/8100, database `platform_e2e`, Redis DB 14; recreates the database, builds, starts API, worker, publisher and web app). One file: `npm run e2e -- isolation`; `--skip-build` when only tests changed.
@@ -83,6 +83,7 @@ Current state: Phase 1 (foundation), Phase 2 (auth and email, migrations 0002-00
 - Forms: react-hook-form with a zod schema, and `applyServerErrors(form, error)` for server errors.
 - Tokens from emails arrive in the URL fragment (`#token=`); read them with `useFragmentToken()` and send them only in POST bodies.
 - Public pages (`src/app/book/`, `src/app/unsubscribe/`) load no session code: call the API through `publicApi` (`src/lib/api/public-client.ts`) + `unwrap()` (`src/lib/api/unwrap.ts`), use `PublicProviders`, query keys start with `["public", slug]`; `no-session.test.ts` enforces it. Session pages live in the `src/app/(app)/` route group. The manage token (`#t=`) stays in the address bar and goes only in POST bodies.
+- Random ids come from `randomUuid()` (`src/lib/random-uuid.ts`), never `crypto.randomUUID` (missing on plain-http addresses; ESLint checks it) or `Math.random`.
 - Import `z` from `@/lib/forms/zod`, never from `zod` (its `new Function` probe violates the CSP).
 - E2E tests import `test` from `e2e/support/fixtures.ts`; a request that fails on purpose is declared in that test with `watch.expectFailure(method, path, status)`, never in a shared list; no retries.
 - No inline `<script>`: the CSP nonce (`src/proxy.ts`) blocks it. After changing the API, run `npm run api:types`.

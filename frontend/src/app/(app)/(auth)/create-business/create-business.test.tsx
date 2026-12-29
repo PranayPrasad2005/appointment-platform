@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 
 import { ApiError } from "@/lib/api/errors";
+import { PRODUCT_NAME } from "@/lib/product";
 import type { SessionController, SessionState } from "@/lib/session/controller";
 import { SessionControllerProvider } from "@/lib/session/provider";
 import { meFor } from "@/test/render-dashboard";
@@ -76,14 +77,14 @@ describe("CreateBusiness", () => {
   it("with no business, a taken name means an earlier try may have worked: log in again", async () => {
     const { controller } = open(NO_BUSINESS);
     // The first answer is lost on the way; the business exists.
-    controller.createBusiness.mockImplementationOnce(refuse(0, "network_error", "Can't reach Hourloom."));
+    controller.createBusiness.mockImplementationOnce(refuse(0, "network_error", `Can't reach ${PRODUCT_NAME}.`));
     controller.createBusiness.mockImplementationOnce(refuse(409, "business_name_taken"));
     await submit();
-    expect(await screen.findByText("Can't reach Hourloom.")).toBeInTheDocument();
+    expect(await screen.findByText(`Can't reach ${PRODUCT_NAME}.`)).toBeInTheDocument();
     await userEvent.click(screen.getByRole("button", { name: "Create business" }));
     expect(await screen.findByText("This business may already have been created")).toBeInTheDocument();
     expect(screen.getByRole("link", { name: "Log in again" })).toHaveAttribute("href", "/login");
-    expect(screen.queryByText("Can't reach Hourloom.")).not.toBeInTheDocument();
+    expect(screen.queryByText(`Can't reach ${PRODUCT_NAME}.`)).not.toBeInTheDocument();
     expect(screen.getByLabelText("Business name")).not.toBeInvalid();
     expect(replace).not.toHaveBeenCalled();
   });

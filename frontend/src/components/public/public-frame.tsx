@@ -4,7 +4,7 @@ import { Wordmark } from "@/components/brand/wordmark";
 
 /**
  * The frame of every public page: one calm column, phone first. The business
- * is the headline; Hourloom stays small at the foot of the page.
+ * is the headline; our own name stays small at the foot of the page.
  */
 export function PublicFrame({ children }: { children: ReactNode }) {
   return (

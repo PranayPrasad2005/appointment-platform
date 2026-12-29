@@ -1,5 +1,6 @@
 import { describe, expect, it } from "vitest";
 
+import { PRODUCT_NAME } from "../product";
 import { ApiError, apiErrorFrom, apiErrorFromResponse, networkError, userMessage } from "./errors";
 
 describe("apiErrorFrom", () => {
@@ -79,7 +80,7 @@ describe("networkError and userMessage", () => {
     const error = networkError(new TypeError("Failed to fetch"));
     expect(error).toBeInstanceOf(ApiError);
     expect(error).toMatchObject({ status: 0, code: "network_error" });
-    expect(userMessage(error)).toBe("Can't reach Hourloom. Check your connection and try again.");
+    expect(userMessage(error)).toBe(`Can't reach ${PRODUCT_NAME}. Check your connection and try again.`);
     expect(userMessage(new Error("boom"))).toBe("Something unexpected happened. Please try again.");
   });
 });

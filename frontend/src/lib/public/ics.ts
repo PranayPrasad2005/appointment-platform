@@ -13,6 +13,7 @@
  * differ), the file uses plain UTC times instead, which are always correct.
  */
 import { offsetMinutes } from "../format/zoned";
+import { PRODUCT_NAME } from "../product";
 
 export interface IcsEvent {
   uid: string;
@@ -79,7 +80,7 @@ export function buildIcs(event: IcsEvent, now: Date = new Date()): string {
   const endOffset = offsetMinutes(end.getTime(), event.timezone);
   const zoned = startOffset === endOffset;
 
-  const lines = ["BEGIN:VCALENDAR", "VERSION:2.0", "PRODID:-//Hourloom//Booking//EN", "CALSCALE:GREGORIAN", "METHOD:PUBLISH"];
+  const lines = ["BEGIN:VCALENDAR", "VERSION:2.0", `PRODID:-//${PRODUCT_NAME}//Booking//EN`, "CALSCALE:GREGORIAN", "METHOD:PUBLISH"];
   if (zoned) {
     const offset = offsetText(startOffset);
     lines.push(
@@ -96,7 +97,7 @@ export function buildIcs(event: IcsEvent, now: Date = new Date()): string {
   const local = (date: Date) => stamp(new Date(date.getTime() + startOffset * MINUTE));
   lines.push(
     "BEGIN:VEVENT",
-    `UID:${event.uid}@hourloom`,
+    `UID:${event.uid}`,
     `DTSTAMP:${stamp(now)}Z`,
     zoned ? `DTSTART;TZID=${event.timezone}:${local(start)}` : `DTSTART:${stamp(start)}Z`,
     zoned ? `DTEND;TZID=${event.timezone}:${local(end)}` : `DTEND:${stamp(end)}Z`,

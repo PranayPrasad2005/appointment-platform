@@ -1,6 +1,6 @@
 # Setup on your own machine (Phases 1, 2, 3a, 3b steps 1 to 6, and 4)
 
-Goal: run PostgreSQL and Redis in Docker, run the API and the email worker on your computer, try signup, login and password reset, set up a business and take a booking through the public booking API, run the Hourloom web app and set the business up in its dashboard, and run the tests.
+Goal: run PostgreSQL and Redis in Docker, run the API and the email worker on your computer, try signup, login and password reset, set up a business and take a booking through the public booking API, run the Cadenor web app and set the business up in its dashboard, and run the tests.
 
 All commands are for Windows PowerShell, run from the project folder unless a step says `cd backend`.
 
@@ -238,7 +238,7 @@ pytest -q
 Expected: `1017 passed` (about two minutes). The tests do not read `backend\.env`, so your own settings there cannot change a result; variables set in the terminal (`$env:...`) still count. Lint: `ruff check .`, expected `All checks passed!`. Both tools come from `requirements-dev.txt` (step 4).
 
 ## 9b. Run the web app (Phase 3b)
-The Hourloom web app lives in `frontend/` (Next.js, TypeScript). It talks to the API from step 6, which must be running, and it shows the emails from step 7's worker as links you can open.
+The Cadenor web app lives in `frontend/` (Next.js, TypeScript). It talks to the API from step 6, which must be running, and it shows the emails from step 7's worker as links you can open.
 
 **Node.js 24.** The web app's tools need Node 24.15 or newer; Node 20 reached end of life in April 2026. Install the current LTS once, then open a new PowerShell window:
 ```
@@ -435,7 +435,7 @@ Customers now book at `http://localhost:3000/book/<your-slug>` and manage their 
 6. **Check and confirm** lists everything with **Change** links. Click **Confirm booking**. Expected: "You're booked", the summary, **Cancel by** (24 hours before by default), the manage link with **Copy link** and **Add to calendar**, and a note about the confirmation email (9i).
 7. **Add to calendar** downloads `booking.ics`. Open it (Outlook or the Windows Calendar app), or import it into Google Calendar. Expected: the right time. Open it in Notepad: `DTSTART;TZID=Asia/Kolkata:…` with the Kolkata wall time and a `VTIMEZONE` block with `TZOFFSETTO:+0530`.
 8. In the dashboard (owner, another window), the booking is on **Today** or the calendar with "Booked through: Online booking page", customer `+919876522222`.
-9. **Retry safety.** Book again up to **Check and confirm**. In DevTools (F12) > Network, choose **Offline**, click **Confirm booking**. Expected: "Can't reach Hourloom…". Application > Session storage shows `hourloom.book.<slug>` with a `key`. Switch back to **No throttling** and **reload the page**. Expected: the review step again with "Your last attempt may not have finished…". Confirm. Expected: booked once; the Network tab shows the same `Idempotency-Key` header as the offline attempt, and the session storage entry is gone. **Start over** also removes it, and it expires by itself after 30 minutes.
+9. **Retry safety.** Book again up to **Check and confirm**. In DevTools (F12) > Network, choose **Offline**, click **Confirm booking**. Expected: "Can't reach Cadenor…". Application > Session storage shows `booking-attempt.<slug>` with a `key`. Switch back to **No throttling** and **reload the page**. Expected: the review step again with "Your last attempt may not have finished…". Confirm. Expected: booked once; the Network tab shows the same `Idempotency-Key` header as the offline attempt, and the session storage entry is gone. **Start over** also removes it, and it expires by itself after 30 minutes.
 10. **Slot taken.** In two windows, go to **Check and confirm** for the same time with **Asha** chosen. Confirm in the first, then the second. Expected in the second: back on the time step with "Someone else just booked that time…", the times refreshed without it, and after picking another time, your details are still filled in.
 11. **Rate limit.** Booking allows 10 attempts an hour per IP and 5 a day per phone. After the limit: "Too many attempts. Try again in N seconds." counting down, with **Confirm booking** disabled. (Reset in development: `docker compose exec -T redis redis-cli --scan --pattern "rl:public:book:*"` lists the counters; delete each with `docker compose exec -T redis redis-cli del <key>`, or wait out the window.)
 12. **Manage.** Open the manage link from step 6. Expected: the booking, "You can cancel online until …" in Kolkata time, and the `#t=…` still in the address bar (reload: it still works). DevTools > Network: the token appears only in the body of `POST …/bookings/manage`, never in a URL, and the document's Response Headers show `referrer-policy: no-referrer`.
@@ -1005,6 +1005,24 @@ Expected: `wrote ...` six times, and only your change in the diff. The script re
 
 **Checks:** the same as in 9g, and `python infra\n8n\check\run.py`.
 
+## 9l. The product name (Cadenor)
+There is no migration and nothing to install. Restart the API, the worker and `npm run dev`, so that all of them use the new name.
+
+1. With the backend's venv active:
+```powershell
+cd backend
+pytest -q tests/test_product_name.py
+```
+Expected: all tests pass. If one fails, it prints the file and line that spells a product name by hand.
+2. Open http://localhost:3000/login. Expected: "Cadenor" beside the mark, "Log in · Cadenor" as the page title, and the mark (a circle with three threads) as the tab icon. Browsers keep tab icons for a long time: if you still see an "N", open the page in a private window.
+3. Open http://localhost:3000/nothing-here. Expected: "This page is not in the book."
+4. Open http://localhost:8000/docs. Expected: "Cadenor API".
+5. Ask for a password reset. Expected in the worker's terminal: "Someone asked to reset the password for your Cadenor account."
+
+Common error: an email or `/docs` still shows the earlier name. That program still runs the old code: stop it with Ctrl+C and start it again. If `EMAIL_FROM` is set in your `.env`, it wins over the default sender.
+
+**On a server, before you deploy a change to an email's text:** wait until the email queue is empty. An email that is retried after the change has another body under the same key, and Resend refuses that.
+
 ## 10. Run everything in Docker instead
 First make `infra\n8n\.env` as in 9k, step 3. Then:
 ```
@@ -1021,13 +1039,13 @@ In `.env` (or the server's environment):
 ENVIRONMENT=production
 JWT_SECRET=<python -c "import secrets; print(secrets.token_urlsafe(48))">
 UNSUBSCRIBE_SECRET=<another one, made the same way>
-API_PUBLIC_URL=https://api.yourdomain.com
-OPERATOR_EMAIL=you@yourdomain.com
+API_PUBLIC_URL=https://api.cadenor.in
+OPERATOR_EMAIL=you@cadenor.in
 EMAIL_PROVIDER=resend
 RESEND_API_KEY=re_...
-EMAIL_FROM=Your Business <no-reply@mail.yourdomain.com>
-APP_BASE_URL=https://app.yourdomain.com
-CORS_ORIGINS=["https://app.yourdomain.com"]
+EMAIL_FROM=Cadenor <no-reply@mail.cadenor.in>
+APP_BASE_URL=https://app.cadenor.in
+CORS_ORIGINS=["https://app.cadenor.in"]
 ```
 `CORS_ORIGINS` lists the web app's exact origin (scheme, host and port; no path, no trailing slash). Without it, browsers block the web app's calls to the API. `*` is refused at startup.
 
@@ -1065,7 +1083,7 @@ A `Caddyfile` for the public API:
 	}
 }
 
-https://api.yourdomain.com {
+https://api.cadenor.in {
 	log {
 		output file /var/log/caddy/api.log
 		format filter {
@@ -1085,8 +1103,8 @@ The `/internal` rule is a spare: the public API answers 404 there anyway. The tw
 
 Check it from **outside**, for example from your own computer:
 ```
-curl.exe -s -o NUL -w "%{http_code}`n" https://api.yourdomain.com/internal/automation/due/reminder
-(Test-NetConnection api.yourdomain.com -Port 8001 -WarningAction SilentlyContinue).TcpTestSucceeded
+curl.exe -s -o NUL -w "%{http_code}`n" https://api.cadenor.in/internal/automation/due/reminder
+(Test-NetConnection api.cadenor.in -Port 8001 -WarningAction SilentlyContinue).TcpTestSucceeded
 ```
 Expected: `404` and `False`. A `401` means the proxy forwards to the internal API: fix that before anything else.
 
@@ -1094,7 +1112,7 @@ Expected: `404` and `False`. A `401` means the proxy forwards to the internal AP
 ```
 ssh -L 5678:127.0.0.1:5678 you@your-server
 ```
-Then open http://localhost:5678; the links in the alarm emails work too. Make the owner account through the tunnel right after the first start, with a long password, and switch on two-factor authentication in n8n's personal settings. Check it from outside: `(Test-NetConnection api.yourdomain.com -Port 5678 -WarningAction SilentlyContinue).TcpTestSucceeded` must be `False`. Run the isolation check (9k, step 5) on the server too. The server needs Docker 28 or newer, which knows isolated networks.
+Then open http://localhost:5678; the links in the alarm emails work too. Make the owner account through the tunnel right after the first start, with a long password, and switch on two-factor authentication in n8n's personal settings. Check it from outside: `(Test-NetConnection api.cadenor.in -Port 5678 -WarningAction SilentlyContinue).TcpTestSucceeded` must be `False`. Run the isolation check (9k, step 5) on the server too. The server needs Docker 28 or newer, which knows isolated networks.
 
 **One-click unsubscribing** works in Gmail and other mail apps only if the email's DKIM signature covers both `List-Unsubscribe` headers. Before launch, send yourself a review request through Resend, open "Show original", and look for `list-unsubscribe` and `list-unsubscribe-post` in the `h=` part of `DKIM-Signature`.
 

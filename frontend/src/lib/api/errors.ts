@@ -12,6 +12,8 @@
  * `details` holds any other fields of the body, e.g. `existing_id` with
  * `duplicate_phone`, so a screen can link to the customer who has that phone.
  */
+import { PRODUCT_NAME } from "../product";
+
 export type FieldErrors = Record<string, string>;
 
 export interface ApiErrorInit {
@@ -166,7 +168,7 @@ export function networkError(cause?: unknown): ApiError {
   const error = new ApiError({
     status: 0,
     code: "network_error",
-    message: "Can't reach Hourloom. Check your connection and try again.",
+    message: `Can't reach ${PRODUCT_NAME}. Check your connection and try again.`,
   });
   if (cause !== undefined) Object.defineProperty(error, "cause", { value: cause });
   return error;

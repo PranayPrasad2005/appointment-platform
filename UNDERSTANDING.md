@@ -253,13 +253,13 @@ The script adds a throwaway tenant to `platform_test`; the next test run recreat
 
 Answers: 1) The `bookings_no_overlap` exclusion constraint: the second insert waits for the first, then fails, and the API answers `409 slot_taken` (or books the next free staff member if none was chosen). 2) Marking it first makes it single use under concurrency (only one UPDATE can match `used_at IS NULL`); a refusal raises an error, which rolls back the whole transaction including the mark. 3) `auth_lookup` can read password hashes; a role used by unauthenticated pages should be able to read only what those pages need. 4) Three real hours: 01:00-02:00 does not exist that night, and slots step in real elapsed time. 5) So the response looks identical whether or not the phone was already on file; echoing anything back would make it easy to compare.
 
-# How Phase 3b step 1 works (the Hourloom web app foundation)
+# How Phase 3b step 1 works (the web app foundation)
 
 ## The idea in one paragraph
 `frontend/` is a Next.js app (App Router, TypeScript strict) that every later screen builds on. It has its own design system (tokens, fonts, components with every state), a typed API client generated from the backend's OpenAPI schema, a session layer that keeps the access token only in memory, the sign-in screens, and strict security headers. The backend gained CORS for the web app's origin, and its email links now carry tokens in the URL fragment.
 
-## The design system: Hourloom
-- **Idea:** a loom weaves threads into cloth; Hourloom weaves hours into a day. The look comes from an appointment ledger: warm paper, ink, fine ruled lines, and one indigo thread.
+## The design system
+- **Idea:** a day has a cadence: hours that return in a steady order, like threads in woven cloth. The look comes from an appointment ledger: warm paper, ink, fine ruled lines, and one indigo thread.
 - **Type:** *Instrument Serif* for display (titles, dates), *Anek Latin* by the Indian foundry Ek Type for everything else. Its sister typeface *Anek Devanagari* covers Hindi and Marathi later. Both are self-hosted by `next/font`, so no request goes to a font CDN. Anek has tabular figures (`.tabular` class) for times and prices; Instrument Serif does not, so numbers that must line up use Anek.
 - **Colour:** tokens in `src/styles/tokens.css` (`--hl-*`, light and dark). There is one accent, indigo, used for primary actions, focus and "now". Status colours appear only for states. `src/styles/tokens.test.ts` checks every text/background pair for WCAG AA in both themes, so a colour change that hurts contrast fails the tests.
 - **Tailwind sees only these tokens.** `globals.css` resets Tailwind's colours, fonts, text sizes, radii and shadows (`--color-*: initial` and so on), so `bg-blue-500` simply does not exist. `--spacing: 8px` makes every spacing class a multiple of 8 (`p-1` = 8px, `gap-3` = 24px; `0.5` = the 4px hairline step).
@@ -305,7 +305,7 @@ Answers: 1) The `bookings_no_overlap` exclusion constraint: the second insert wa
 
 **Never showing one business's data in another's session.** Every new session (login, choosing a business, or a refresh that comes back for a different business because another tab switched) clears the whole TanStack Query cache before `/auth/me` loads. Query keys also start with the tenant id (`tenantKey`).
 
-**Logout.** `POST /auth/logout` revokes the cookie; the tab clears its token and cache, then posts `{type: "logout"}` on the `hourloom-auth` BroadcastChannel. Every other tab clears its token and cache, and `RequireSession` sends it to `/login`. A business switch posts `session-changed`, and other tabs clear their cache and load the new session.
+**Logout.** `POST /auth/logout` revokes the cookie; the tab clears its token and cache, then posts `{type: "logout"}` on the `auth` BroadcastChannel. Every other tab clears its token and cache, and `RequireSession` sends it to `/login`. A business switch posts `session-changed`, and other tabs clear their cache and load the new session.
 
 **Forms.** `useForm({ resolver: zodResolver(schema) })` catches most mistakes before any request. On submit, a failure goes through `applyServerErrors(form, error)`: 422 field messages land on the same fields, and anything else becomes `errors.root.server`, shown above the button. Dashboard forms in step 2 follow the same pattern.
 
@@ -334,7 +334,7 @@ Answers: 1) Any script running in the page (an XSS) can read localStorage and se
 # How Phase 3b step 2a works (dashboard setup screens)
 
 ## The idea in one paragraph
-Signed in, an owner now sees the Hourloom **app shell** (a sidebar on a desk, a bottom tab bar on a phone) and can set the business up without the API docs. **Settings** decides when customers may book, **Services** what they can book and at what price, and **Team** who they book, with weekly hours, time off and business holidays. Every date is shown in the **business's** timezone and every price comes from paise. Staff see the same screens read-only. The backend gained three small read and session endpoints these screens needed, and nothing in the database changed.
+Signed in, an owner now sees the Cadenor **app shell** (a sidebar on a desk, a bottom tab bar on a phone) and can set the business up without the API docs. **Settings** decides when customers may book, **Services** what they can book and at what price, and **Team** who they book, with weekly hours, time off and business holidays. Every date is shown in the **business's** timezone and every price comes from paise. Staff see the same screens read-only. The backend gained three small read and session endpoints these screens needed, and nothing in the database changed.
 
 ## What changed on the backend, and why
 | Endpoint | Why it was needed | How it stays safe |
@@ -517,7 +517,7 @@ Customers now book without an account at `/book/<slug>`: choose a service, a per
 | `src/app/book/no-session.test.ts` | Replaces `refresh`, `token-store`, `client` and the session modules with versions that throw when imported, then imports every `/book` module | Proof, not a promise: a future import of session code from a public page fails the tests |
 | `src/lib/public/server.ts` | `getPublicPage(slug)`: info and services, fetched on the server, cached 60 s per slug, wrapped in React `cache()` | Shared by `generateMetadata` and the page in one request; see "The 60-second cache" |
 | `src/app/book/[slug]/page.tsx`, `not-found.tsx` | Server page: business name, timezone label, title and Open Graph tags; `notFound()` for an unknown or switched-off slug | The HTML already says who the business is and what they offer |
-| `src/components/public/*` | `PublicFrame` (one calm column, Hourloom small in the footer), `Unavailable`, `Busy`, `ChoiceButton` (56px rows) | Built once for both pages, on the same tokens as the dashboard |
+| `src/components/public/*` | `PublicFrame` (one calm column, the product name small in the footer), `Unavailable`, `Busy`, `ChoiceButton` (56px rows) | Built once for both pages, on the same tokens as the dashboard |
 | `src/lib/public/flow.ts` | The steps as a pure reducer; `bookingBody` (always the same key order); `restoredState` (a saved body back into a review step) | Step order, skipping, and what each change keeps are unit-tested without a browser |
 | `src/app/book/[slug]/booking-flow.tsx` | Wires the reducer to the steps, submits, handles each error code | The only component that talks to `POST /bookings` |
 | `choose-steps.tsx`, `time-step.tsx`, `details-step.tsx`, `review-step.tsx`, `confirmation.tsx`, `step-heading.tsx` | One component per step; each heading takes focus when its step opens | Short files, each with one job |
@@ -1096,3 +1096,35 @@ A test with a pretend n8n would only test what we believe about n8n. So `infra/n
 5. Why does the workflow stop after 5 requests without an answer, but not after 5 answers of 500?
 
 Answers: 1) PostgreSQL's port is published on the computer, and with Docker Desktop an ordinary container can reach it there, although other devices cannot. 2) "Nobody polls", after 30 to 60 minutes: the report of the failed run is refused with the same 401. 3) The next check queues the same id with the same content, and the worker finds the marker for that id. 4) The unique row per booking and kind: both runs get the same stored answer, and only the first one made an outbox event. 5) No answer means that nobody is there, for any item. A 500 is an answer, perhaps about this one item only, and the others deserve their try.
+
+# How the product name works (Cadenor)
+
+## The idea in one paragraph
+Until December 2026 the product was called Hourloom. It is now Cadenor. The old name was typed by hand in 33 files, so this change does not only replace it: each app now has one constant, and a test fails when a name is typed by hand again.
+
+## Files and what each one does
+| File | What it does | Why |
+| --- | --- | --- |
+| `backend/app/product.py` | `PRODUCT_NAME` for the API title, the default sender and the emails | One line to change |
+| `backend/app/email/render.py` | Gives every template `$product_name` | A template holds no name, and nobody can forget to pass it |
+| `frontend/src/lib/product.ts` | `PRODUCT_NAME` for titles, the wordmark and messages | The web app is built without the backend, so it needs its own |
+| `backend/tests/test_product_name.py` | Searches the whole repository for the old name, checks that both constants are equal, and that no other code spells the name | It reads files only, so it is fast |
+| `frontend/src/app/favicon.ico` | The mark at 16, 32 and 48 pixels | The tab still showed the Next.js icon |
+
+## Why some names do not follow the product
+An id that is stored somewhere must not change with a brand. These carried the old name and now have a neutral one:
+- **The booking attempt** in sessionStorage (`booking-attempt.<slug>`). With a new key, a customer who reloads in the middle of a deploy loses the `Idempotency-Key`, which protects them from booking twice.
+- **The `auth` BroadcastChannel.** Tabs with different channel names do not hear each other's logout.
+- **The calendar `UID`** is the booking's id alone. With a new `UID`, a calendar adds a second entry instead of recognising the first.
+
+The refresh cookie was always called `refresh_token`. The repository, the database, its roles, the Docker project and the n8n workflow ids also keep their names: people do not see them, and renaming them would mean moving data.
+
+## Decisions to remember
+- **Tests use `example.com`,** which is reserved for examples. `cadenor.in` appears only in the documentation, for production.
+- **The next rename:** change both constants, then the documentation, and put the old name into the test.
+
+## Check yourself
+1. Why does the calendar `UID` not contain the product name?
+2. Why are there two constants, and what keeps them equal?
+
+Answers: 1) A calendar recognises an entry by its `UID`. If a rename changed it, adding the same booking again would make a second entry. 2) The two apps are built and deployed separately, and neither reads the other's code. `test_product_name.py` compares them.

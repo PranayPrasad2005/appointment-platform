@@ -3,6 +3,7 @@ import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 
+import { PRODUCT_NAME } from "@/lib/product";
 import { ATTEMPT_TTL_MS, attemptKey } from "@/lib/public/attempt-store";
 import { json } from "@/test/fake-api";
 import { ASHA, availability, created, HAIRCUT, INFO, NOW, route, SERVICES, slot, SLUG } from "@/test/public-fixtures";
@@ -265,7 +266,7 @@ describe("BookingFlow", () => {
     await toDetails(user);
     await fillAndReview(user);
     await user.click(screen.getByRole("button", { name: "Confirm booking" }));
-    expect(await screen.findByText(/Can't reach Hourloom/)).toBeInTheDocument();
+    expect(await screen.findByText(new RegExp(`Can't reach ${PRODUCT_NAME}`))).toBeInTheDocument();
     expect(sessionStorage.getItem(attemptKey(SLUG))).not.toBeNull();
     await user.click(screen.getByRole("button", { name: "Confirm booking" }));
     await screen.findByRole("heading", { name: "You’re booked" });
@@ -313,7 +314,7 @@ describe("BookingFlow", () => {
     await toDetails(user);
     await fillAndReview(user);
     await user.click(screen.getByRole("button", { name: "Confirm booking" }));
-    await screen.findByText(/Can't reach Hourloom/);
+    await screen.findByText(new RegExp(`Can't reach ${PRODUCT_NAME}`));
     await user.click(screen.getByRole("button", { name: "Start over" }));
     expect(await screen.findByRole("heading", { name: "Choose a service" })).toBeInTheDocument();
     expect(sessionStorage.getItem(attemptKey(SLUG))).toBeNull();

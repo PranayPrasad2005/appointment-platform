@@ -1,6 +1,8 @@
-# Appointment Platform
+# Cadenor
 
 Multi-tenant appointment and customer-engagement platform. Design: `docs/design.md`.
+
+Cadenor is the product name. The repository (`appointment-platform`), the database (`platform`) and the Docker names do not follow it.
 
 Done so far:
 - **Phase 1 (foundation):** FastAPI skeleton, PostgreSQL with row-level security, Docker Compose, CI.

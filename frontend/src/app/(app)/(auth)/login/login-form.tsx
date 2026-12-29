@@ -14,6 +14,7 @@ import { Input } from "@/components/ui/input";
 import { Notice } from "@/components/ui/notice";
 import { loginSchema, type LoginValues } from "@/lib/forms/auth-schemas";
 import { applyServerErrors } from "@/lib/forms/server-errors";
+import { PRODUCT_NAME } from "@/lib/product";
 import { useSession, useSessionController } from "@/lib/session/provider";
 
 const NEXT_PAGE = {
@@ -67,7 +68,7 @@ export function LoginForm() {
         </Button>
       </form>
       <p className="mt-4 text-sm text-ink-muted">
-        New to Hourloom? <TextLink href="/signup">Create an account</TextLink>
+        New to {PRODUCT_NAME}? <TextLink href="/signup">Create an account</TextLink>
       </p>
     </>
   );

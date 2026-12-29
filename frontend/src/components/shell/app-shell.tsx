@@ -18,6 +18,7 @@ import {
 } from "@/components/ui/dropdown-menu";
 import { Spinner } from "@/components/ui/spinner";
 import { cn } from "@/lib/cn";
+import { PRODUCT_NAME } from "@/lib/product";
 import { useCan } from "@/lib/session/me";
 
 import { useAccountActions } from "./account";
@@ -68,7 +69,7 @@ export function AppShell({ children }: { children: ReactNode }) {
           <p className="truncate font-display text-lg leading-tight text-ink">{account.me.tenant.name}</p>
           <p className="text-xs text-ink-muted">{account.roleName}</p>
         </div>
-        <Link href="/dashboard" className="shrink-0 rounded-md" aria-label="Hourloom, go to Today">
+        <Link href="/dashboard" className="shrink-0 rounded-md" aria-label={`${PRODUCT_NAME}, go to Today`}>
           <Wordmark className="[&>span]:hidden" />
         </Link>
       </header>

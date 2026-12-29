@@ -3,8 +3,8 @@ import Link from "next/link";
 import { Wordmark } from "@/components/brand/wordmark";
 
 /**
- * The frame for every sign-in screen: the loom on the left (a ruled sheet with
- * one indigo thread), the form on the right. On phones the loom becomes a
+ * The frame for every sign-in screen: the ruled sheet on the left (with
+ * one indigo thread), the form on the right. On phones the sheet becomes a
  * narrow band above the form.
  *
  * The sheet is ruled every 32px, from the top of the aside. Everything in it

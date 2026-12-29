@@ -64,22 +64,22 @@ def test_defaults_per_environment():
 
 
 def test_origins_come_from_the_environment(monkeypatch):
-    monkeypatch.setenv("CORS_ORIGINS", '["https://app.hourloom.in", "https://www.hourloom.in"]')
+    monkeypatch.setenv("CORS_ORIGINS", '["https://app.example.com", "https://www.example.com"]')
     prod = Settings(environment="production", **SECRETS, email_provider="resend", resend_api_key="k")
-    assert prod.cors_origins == ["https://app.hourloom.in", "https://www.hourloom.in"]
+    assert prod.cors_origins == ["https://app.example.com", "https://www.example.com"]
 
 
 @pytest.mark.parametrize(
     "origins,environment",
     [
         (["*"], "development"),
-        (["https://*.hourloom.in"], "development"),
-        (["https://app.hourloom.in/"], "development"),  # trailing slash never matches a browser Origin
-        (["https://app.hourloom.in/login"], "development"),
-        (["app.hourloom.in"], "development"),
-        (["ftp://app.hourloom.in"], "development"),
-        (["https://user:pw@app.hourloom.in"], "development"),
-        (["http://app.hourloom.in"], "production"),  # plain http only for local development
+        (["https://*.example.com"], "development"),
+        (["https://app.example.com/"], "development"),  # trailing slash never matches a browser Origin
+        (["https://app.example.com/login"], "development"),
+        (["app.example.com"], "development"),
+        (["ftp://app.example.com"], "development"),
+        (["https://user:pw@app.example.com"], "development"),
+        (["http://app.example.com"], "production"),  # plain http only for local development
     ],
 )
 def test_unsafe_or_malformed_origins_are_refused(origins, environment):
@@ -98,7 +98,7 @@ def test_plain_http_loopback_is_allowed_in_test(origin):
 
 
 @pytest.mark.parametrize("origin", [
-    "http://app.hourloom.in",
+    "http://app.example.com",
     "http://192.168.1.20:3100",  # this network is not this machine
     "http://0.0.0.0:3100",
     "http://localhost.evil.example:3100",

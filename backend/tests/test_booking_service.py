@@ -68,6 +68,15 @@ def create(engine, salon, req=None, now=NOW, **kw):
         return service.create_booking(s, req or request(salon), now=now, **kw)
 
 
+def create_retrying(engine, salon, req, **kw):
+    """create() with the deadlock retry of the booking routes. Bookings made at the same time need it:
+    PostgreSQL may abort one of them as a deadlock victim, which is no answer to the customer."""
+    return service.run_booking_transaction(
+        lambda: tenant_session(salon["tid"], bind=engine),
+        lambda s: service.create_booking(s, req, now=NOW, **kw),
+    )
+
+
 def query(engine, salon, sql, **params):
     with tenant_session(salon["tid"], bind=engine) as s:
         return s.execute(text(sql), params).all()
@@ -214,7 +223,7 @@ def run_concurrently(n, fn):
 
 
 def test_concurrent_bookings_of_one_staff_slot_exactly_one_succeeds(app_engine, salon):
-    results = run_concurrently(6, lambda: create(app_engine, salon, request(salon, staff="asha")))
+    results = run_concurrently(6, lambda: create_retrying(app_engine, salon, request(salon, staff="asha")))
     booked = [r for r in results if isinstance(r, service.Created)]
     assert len(booked) == 1
     assert all(isinstance(r, (SlotTaken, SlotUnavailable)) for r in results if r not in booked)
@@ -223,7 +232,7 @@ def test_concurrent_bookings_of_one_staff_slot_exactly_one_succeeds(app_engine, 
 
 
 def test_concurrent_bookings_without_staff_use_each_free_staff_member_once(app_engine, salon):
-    results = run_concurrently(5, lambda: create(app_engine, salon, request(salon)))
+    results = run_concurrently(5, lambda: create_retrying(app_engine, salon, request(salon)))
     booked = [r.booking.staff_id for r in results if isinstance(r, service.Created)]
     assert sorted(booked) == sorted([salon["asha"], salon["ben"]])
     assert all(isinstance(r, (SlotTaken, SlotUnavailable)) for r in results if not isinstance(r, service.Created))
@@ -251,7 +260,7 @@ def test_same_key_with_a_different_request_is_refused(app_engine, salon):
 
 def test_concurrent_retries_with_one_key_make_one_booking(app_engine, salon):
     req = request(salon)
-    results = run_concurrently(4, lambda: create(app_engine, salon, req, idempotency_key=KEY))
+    results = run_concurrently(4, lambda: create_retrying(app_engine, salon, req, idempotency_key=KEY))
     assert all(isinstance(r, service.Created) for r in results), results
     assert len({r.booking.id for r in results}) == 1
     assert sorted(r.replayed for r in results) == [False, True, True, True]
@@ -462,13 +471,6 @@ def flaky_create(monkeypatch, failures, sqlstate="40P01", before_failing=None):
 
     monkeypatch.setattr(service, "create_booking", create_booking)
     return calls
-
-
-def create_retrying(engine, salon, req, **kw):
-    return service.run_booking_transaction(
-        lambda: tenant_session(salon["tid"], bind=engine),
-        lambda s: service.create_booking(s, req, now=NOW, **kw),
-    )
 
 
 def test_deadlock_on_the_first_attempt_retries_and_reports_slot_taken(app_engine, salon, monkeypatch):

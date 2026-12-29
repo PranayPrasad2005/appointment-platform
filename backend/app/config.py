@@ -5,6 +5,8 @@ from urllib.parse import urlsplit
 from pydantic import Field, model_validator
 from pydantic_settings import BaseSettings, SettingsConfigDict
 
+from .product import PRODUCT_NAME
+
 # Hosts that are always this machine. "localhost.evil.example" is not one of them:
 # the whole hostname is compared.
 LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1"})
@@ -49,7 +51,7 @@ class Settings(BaseSettings):
     # so it is refused unless ENVIRONMENT=test.
     email_provider: str = "console"
     resend_api_key: str = ""
-    email_from: str = "Appointment Platform <no-reply@localhost>"
+    email_from: str = f"{PRODUCT_NAME} <no-reply@localhost>"
 
     # Who runs the platform: told when an n8n workflow fails or n8n stops polling.
     operator_email: str = DEV_OPERATOR_EMAIL

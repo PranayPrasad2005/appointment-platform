@@ -13,13 +13,14 @@ from .booking.routes import router as booking_router
 from .booking.setup_routes import router as booking_setup_router
 from .config import settings
 from .db import engine
+from .product import PRODUCT_NAME
 from .ratelimit import RateLimited
 from .team.routes import router as team_router
 
 access_log.hide_tokens()
 
 # The internal API for n8n is not here on purpose: see internal_main.py.
-app = FastAPI(title="Appointment Platform API", version="0.1.0")
+app = FastAPI(title=f"{PRODUCT_NAME} API", version="0.1.0")
 # The web app runs on its own origin (localhost:3000 in development). Only the
 # origins in settings may call with credentials, which the refresh cookie needs;
 # any other site gets no CORS headers, so the browser hides the response from it.

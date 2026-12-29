@@ -24,6 +24,7 @@ import { Switch } from "@/components/ui/switch";
 import { Textarea } from "@/components/ui/textarea";
 import { DataTable, type Column } from "@/components/ui/table";
 import { useToast } from "@/components/ui/toast";
+import { PRODUCT_NAME } from "@/lib/product";
 
 interface Booking {
   id: string;
@@ -278,7 +279,7 @@ function Panel({ theme }: { theme: "light" | "dark" }) {
         <EmptyState title="No services yet" action={<Button size="sm">Add your first service</Button>}>
           Add what you offer, such as &ldquo;Haircut, 30 minutes, ₹400&rdquo;.
         </EmptyState>
-        <ErrorState message="Can't reach Hourloom. Check your connection and try again." onRetry={() => {}} />
+        <ErrorState message={`Can't reach ${PRODUCT_NAME}. Check your connection and try again.`} onRetry={() => {}} />
       </Section>
 
       <Section title="Tables">
@@ -289,7 +290,7 @@ function Panel({ theme }: { theme: "light" | "dark" }) {
           columns={columns}
           rows={undefined}
           rowKey={(b) => b.id}
-          error={{ message: "Can't reach Hourloom. Check your connection and try again.", onRetry: () => {} }}
+          error={{ message: `Can't reach ${PRODUCT_NAME}. Check your connection and try again.`, onRetry: () => {} }}
         />
         <DataTable
           caption="Empty"

@@ -2,7 +2,7 @@ Subject: Confirm your email address
 
 Hello,
 
-Thanks for creating $business_name on Appointment Platform.
+Thanks for creating $business_name on $product_name.
 
 Confirm your email address by opening this link:
 $verify_url

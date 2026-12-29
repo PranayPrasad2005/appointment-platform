@@ -4,6 +4,7 @@ import { useForm } from "react-hook-form";
 import { describe, expect, it } from "vitest";
 
 import { apiErrorFrom, networkError } from "@/lib/api/errors";
+import { PRODUCT_NAME } from "@/lib/product";
 
 import { signupSchema, type SignupValues } from "./auth-schemas";
 import { applyServerErrors } from "./server-errors";
@@ -98,7 +99,7 @@ describe("applyServerErrors", () => {
     expect(result.current.formState.errors.root?.server?.message).toBe("Invalid email or password.");
     act(() => applyServerErrors(result.current, networkError()));
     expect(result.current.formState.errors.root?.server?.message).toBe(
-      "Can't reach Hourloom. Check your connection and try again.",
+      `Can't reach ${PRODUCT_NAME}. Check your connection and try again.`,
     );
     act(() => applyServerErrors(result.current, new Error("boom")));
     expect(result.current.formState.errors.root?.server?.message).toBe("Something unexpected happened. Please try again.");

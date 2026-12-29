@@ -2,7 +2,7 @@
 @import "../styles/tokens.css";
 
 /*
- * Tailwind sees only Hourloom tokens. Each "initial" removes Tailwind's
+ * Tailwind sees only our own tokens. Each "initial" removes Tailwind's
  * defaults for that group, so classes like bg-blue-500 or text-7xl do not
  * exist and cannot creep in.
  */

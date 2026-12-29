@@ -13,6 +13,7 @@ import { Notice } from "@/components/ui/notice";
 import { api, unwrap } from "@/lib/api/client";
 import { signupSchema, type SignupValues } from "@/lib/forms/auth-schemas";
 import { applyServerErrors } from "@/lib/forms/server-errors";
+import { PRODUCT_NAME } from "@/lib/product";
 
 export function SignupForm() {
   const [sentTo, setSentTo] = useState<string | null>(null);
@@ -51,7 +52,7 @@ export function SignupForm() {
 
   return (
     <>
-      <AuthHeading title="Create your Hourloom">Set up your business in a minute. You can add services and staff next.</AuthHeading>
+      <AuthHeading title={`Create your ${PRODUCT_NAME} account`}>Set up your business in a minute. You can add services and staff next.</AuthHeading>
       <form method="post" onSubmit={form.handleSubmit(onSubmit)} noValidate className="flex flex-col gap-3">
         <FormField label="Business name" hint="As customers know it, e.g. Tanishq Hair Studio." error={errors.business_name?.message}>
           {(control) => <Input autoComplete="organization" {...control} {...form.register("business_name")} />}

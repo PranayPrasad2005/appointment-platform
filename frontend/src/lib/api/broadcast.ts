@@ -1,5 +1,5 @@
 /**
- * Telling this browser's other Hourloom tabs about logins and logouts.
+ * Telling this browser's other tabs of this app about logins and logouts.
  *
  * Each tab keeps its own access token in memory, but they share one refresh
  * cookie. When one tab logs out (revoking that cookie) or switches business
@@ -14,7 +14,8 @@ export interface AuthChannel {
   close(): void;
 }
 
-export const AUTH_CHANNEL = "hourloom-auth";
+/** Not the product's name: a rename would cut open tabs off from new ones. */
+export const AUTH_CHANNEL = "auth";
 
 function isAuthMessage(value: unknown): value is AuthMessage {
   if (typeof value !== "object" || value === null) return false;

@@ -3,11 +3,14 @@
 Templates live in app/email/templates as <name>.txt (first line "Subject: ...")
 and <name>.html, with $placeholders. Values are HTML-escaped in the HTML part,
 so a business called "<script>" cannot inject markup into an email.
+Every template can use $product_name.
 """
 import html
 import pathlib
 from dataclasses import dataclass
 from string import Template
+
+from ..product import PRODUCT_NAME
 
 TEMPLATES = pathlib.Path(__file__).parent / "templates"
 
@@ -32,6 +35,7 @@ def render(name: str, context: dict[str, str]) -> Rendered:
     except FileNotFoundError as exc:
         raise TemplateError(f"unknown template {name!r}") from exc
 
+    context = {**context, "product_name": PRODUCT_NAME}
     first_line, _, body = text_source.partition("\n")
     if not first_line.startswith("Subject: "):
         raise TemplateError(f"{name}.txt must start with 'Subject: '")

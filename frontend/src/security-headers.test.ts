@@ -16,14 +16,14 @@ function directives(csp: string): Record<string, string> {
 
 describe("Content-Security-Policy", () => {
   it("allows only scripts with this response's nonce in production", () => {
-    const csp = directives(buildCsp("abc123", false, "https://api.hourloom.in"));
+    const csp = directives(buildCsp("abc123", false, "https://api.example.com"));
     expect(csp["script-src"]).toBe("'self' 'nonce-abc123' 'strict-dynamic'");
     expect(csp["script-src"]).not.toContain("unsafe-inline");
     expect(csp["script-src"]).not.toContain("unsafe-eval");
     expect(csp["frame-ancestors"]).toBe("'none'");
     expect(csp["object-src"]).toBe("'none'");
     expect(csp["base-uri"]).toBe("'none'");
-    expect(csp["connect-src"]).toBe("'self' https://api.hourloom.in");
+    expect(csp["connect-src"]).toBe("'self' https://api.example.com");
     expect(csp["default-src"]).toBe("'self'");
     expect("upgrade-insecure-requests" in csp).toBe(true);
   });
@@ -33,7 +33,7 @@ describe("Content-Security-Policy", () => {
   });
 
   it("upgrades insecure requests only when the API is on https", () => {
-    expect("upgrade-insecure-requests" in directives(buildCsp("n", false, "https://api.hourloom.in"))).toBe(true);
+    expect("upgrade-insecure-requests" in directives(buildCsp("n", false, "https://api.example.com"))).toBe(true);
     expect("upgrade-insecure-requests" in directives(buildCsp("n", false, "http://localhost:8000"))).toBe(false);
     expect(directives(buildCsp("n", false))["connect-src"]).toBe("'self' http://localhost:8000"); // the default
   });

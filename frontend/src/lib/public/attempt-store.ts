@@ -31,8 +31,9 @@ function browserStorage(): Storage | undefined {
   }
 }
 
+/** Not the product's name: a rename would lose the attempts that are under way. */
 export function attemptKey(slug: string): string {
-  return `hourloom.book.${slug}`;
+  return `booking-attempt.${slug}`;
 }
 
 function isStored(value: unknown): value is Stored {

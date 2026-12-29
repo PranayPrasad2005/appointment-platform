@@ -26,6 +26,7 @@ import { applyServerErrors } from "@/lib/forms/server-errors";
 import { formatDateTime } from "@/lib/format/datetime";
 import { countryName, countryOptions, timezoneOptions } from "@/lib/format/places";
 import { cn } from "@/lib/cn";
+import { PRODUCT_NAME } from "@/lib/product";
 import { useCan, useMe } from "@/lib/session/me";
 
 import { EmailPreview, type PreviewRequest } from "./email-preview";
@@ -151,7 +152,7 @@ function SettingsForm({ settings, options, readOnly }: { settings: BookingSettin
     <form method="post" onSubmit={submit} noValidate className="flex flex-col gap-4">
       <EmailNotice canEmailCustomers={settings.can_email_customers} onlyCustomers />
       <fieldset disabled={readOnly} className="contents">
-        <Section id="place" title="Where you are" description="Dates and times everywhere in Hourloom use this timezone, whatever your phone is set to.">
+        <Section id="place" title="Where you are" description={`Dates and times everywhere in ${PRODUCT_NAME} use this timezone, whatever your phone is set to.`}>
           <div className="grid gap-2 sm:grid-cols-2">
             <FormField
               label="Country"

@@ -7,6 +7,7 @@ import { randomUUID } from "node:crypto";
 import { expect } from "@playwright/test";
 
 import type { components } from "../../src/lib/api/schema";
+import { PRODUCT_NAME } from "../../src/lib/product";
 import { businessDay, businessInstant, BUSINESS_ZONE } from "./dates";
 import { API_URL } from "./env";
 import { emailsTo, type Email } from "./stores";
@@ -49,7 +50,7 @@ export async function waitForEmail(address: string, subject: string): Promise<Em
 }
 
 /** The subject of every invitation. It never names the business, which its owner chose freely. */
-export const INVITATION_SUBJECT = "You are invited to join a team on Hourloom";
+export const INVITATION_SUBJECT = `You are invited to join a team on ${PRODUCT_NAME}`;
 
 /** The link in an email, checked to carry its token in the fragment, not the query string. */
 export function linkIn(email: Email, path: string, key = "token"): string {

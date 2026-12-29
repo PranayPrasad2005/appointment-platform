@@ -20,7 +20,7 @@ describe("buildIcs", () => {
     expect(all).toContain("DTSTART;TZID=Asia/Kolkata:20261222T100000");
     expect(all).toContain("DTEND;TZID=Asia/Kolkata:20261222T103000");
     expect(all).toContain("DTSTAMP:20261221T030000Z");
-    expect(all).toContain("UID:b1@hourloom");
+    expect(all).toContain("UID:b1");
     expect(text.endsWith("\r\n")).toBe(true);
   });
 

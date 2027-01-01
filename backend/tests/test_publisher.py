@@ -354,6 +354,12 @@ def test_cleanup_keeps_what_is_inside_its_period_and_deletes_what_is_past_it(sal
         gone_log={"age": day(90.1)}, kept_log={"age": day(89.9)},
     )
     add(
+        "INSERT INTO whatsapp_events (body_hash, body, status, received_at) "
+        "VALUES (:h, 'x', :status, now() - CAST(:age AS interval)) RETURNING id",
+        gone_webhook={"status": "done", "age": day(7.1)}, kept_webhook={"status": "done", "age": day(6.9)},
+        gone_ignored={"status": "ignored", "age": day(1.1)}, kept_ignored={"status": "ignored", "age": day(0.9)},
+    )
+    add(
         "WITH e AS (INSERT INTO outbox_events (tenant_id, event_type, aggregate_id, payload, created_at) "
         "VALUES (:t, 'booking.created', :b, '{}', now() - CAST(:age AS interval)) RETURNING id, tenant_id) "
         "SELECT id FROM e",
@@ -378,8 +384,11 @@ def test_cleanup_keeps_what_is_inside_its_period_and_deletes_what_is_past_it(sal
     left = {
         r[0]
         for table in cleanup.TABLES
+        if table != "whatsapp_events"  # the app cannot read this one
         for r in rows(salon, f"SELECT id FROM {table}")
     }
+    with owner_engine.connect() as c:
+        left |= set(c.execute(text("SELECT id FROM whatsapp_events")).scalars())
     assert {n for n, rid in ago.items() if rid in left} == {n for n in ago if n.startswith("kept")}
     assert rows(salon, "SELECT 1 FROM outbox_deliveries WHERE event_id = :e", e=ago["gone_dead"]) == []
     assert rows(salon, "SELECT status FROM bookings")[0].status == "confirmed"

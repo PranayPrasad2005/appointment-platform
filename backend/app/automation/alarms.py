@@ -1,13 +1,15 @@
-"""Emails to the operator (OPERATOR_EMAIL) when the automation is in trouble.
+"""Emails to the operator (OPERATOR_EMAIL) when the automation or WhatsApp is in trouble.
 
-Two alarms, because each is blind where the other sees:
+Two alarms for the automation, because each is blind where the other sees:
 
 - workflow_failed: n8n's error workflow reports a failed run (POST /alerts). At once,
   but only while n8n runs and its credential works.
 - Watch, the dead man's switch: the publisher looks once a minute for a due list that
   nobody has read for too long. Works when n8n is down, or its credential is wrong.
 
-Both need the database, Redis, the email worker and the email provider. If one of
+A third one, whatsapp_token_rejected, comes from the WhatsApp sender.
+
+All need the database, Redis, the email worker and the email provider. If one of
 those is down, nobody is told: that takes monitoring from outside (Phase 8).
 
 One email per event, however often a job is queued: the job id is the alarm's id, the
@@ -16,6 +18,7 @@ Redis for 7 days (email:done:<id>), and the id is the provider's idempotency key
 """
 import logging
 import time
+import uuid
 from collections.abc import Callable
 from datetime import UTC, datetime
 
@@ -47,6 +50,16 @@ def workflow_failed(kind: str, workflow_id: str, execution_id: str | None) -> bo
     return enqueue_once(
         f"operator-alert:{workflow_id}", ALERT_EVERY, EMAIL_QUEUE, OPERATOR_EMAIL,
         {"template": "workflow_failed", "context": context},
+    )
+
+
+def whatsapp_token_rejected(number_id: uuid.UUID, code: int) -> bool:
+    """Meta refuses the access token of a WhatsApp number (our record's id): nothing can be sent
+    until it is replaced. At most one email an hour per number."""
+    return enqueue_once(
+        f"operator-alert:whatsapp-token:{number_id}", ALERT_EVERY, EMAIL_QUEUE, OPERATOR_EMAIL,
+        {"template": "whatsapp_token_rejected", "context": {
+            "number_id": str(number_id), "code": str(code), "at": f"{datetime.now(UTC):%Y-%m-%d %H:%M} UTC"}},
     )
 
 

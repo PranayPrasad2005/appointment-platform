@@ -1128,3 +1128,113 @@ The refresh cookie was always called `refresh_token`. The repository, the databa
 2. Why are there two constants, and what keeps them equal?
 
 Answers: 1) A calendar recognises an entry by its `UID`. If a rename changed it, adding the same booking again would make a second entry. 2) The two apps are built and deployed separately, and neither reads the other's code. `test_product_name.py` compares them.
+
+# How Phase 5a works (WhatsApp: receive and answer)
+
+## The idea in one paragraph
+A business has a WhatsApp number. Meta posts every message to our webhook, and we post replies to Meta. This phase builds only that connection, with one fixed reply: the booking link. What makes it hard is that both directions are unreliable. Events come twice, late and in the wrong order, and a request to send can end without an answer. So every step can be repeated without harm, except sending, which is never repeated when nobody knows whether it worked.
+
+## The path of one message
+```
+customer -> Meta -> POST /webhooks/whatsapp        (whatsapp_main.py, port 8002)
+                      size, signature, store the raw body, 200
+intake worker       whose number is this? -> that business's row-level security
+  one transaction:    contact, customer link, conversation, message,
+                      reply + outbox event (at most one in 12 hours)
+publisher           job with ids only in queue:whatsapp
+sender              checks everything again, commits "sending", calls Meta
+Meta -> webhook ->  intake: accepted -> sent -> delivered -> read
+```
+
+## Files and what each one does
+| File | What it does | Why |
+| --- | --- | --- |
+| `alembic/versions/0017_whatsapp.py` | The raw events, numbers, contacts, conversations and messages | The raw events have no business yet, so the app reaches them only through four functions |
+| `infra/postgres/roles.sql` | Role `whatsapp_intake` | Knows raw events and whose a number is; no contact, no message |
+| `app/whatsapp_main.py` | The webhook, a program of its own | The one port that the internet may reach has nothing else behind it |
+| `app/whatsapp/events.py` | Stores, claims and finishes raw events | Also `describe`, which makes an error safe to log |
+| `app/whatsapp/payloads.py` | Meta's JSON into three small types | Everything odd is left out here, so the rest need not think of it |
+| `app/whatsapp/contacts.py` | Who is writing, and which customer that is | See "Who is it?" |
+| `app/whatsapp/intake.py` | The worker that reads the events | Repeats are harmless; statuses only move forward |
+| `app/whatsapp/replies.py` | The fixed reply | Phase 6 puts an agent in its place |
+| `app/whatsapp/providers.py` | Meta, console and test | Says what is known after a failure: not sent, refused or unknown |
+| `app/whatsapp/sender.py` | The worker that sends | |
+| `app/queue_worker.py` | The queue loop, the lock, the retries | Moved out of the email worker, unchanged, because two workers need it now |
+| `app/whatsapp/numbers.py` | The operator's command: which number is whose | The app itself cannot give a number away |
+| `app/whatsapp/credentials.py` | The token for a number | One function, so that later each number can have its own |
+| `app/whatsapp/simulate.py` | Plays Meta on your computer | Try everything without an account |
+| `tests/fake_meta.py` | A Meta that can be slow, refuse, or hang up | With the payloads from Meta's own pages |
+
+## Why every business has its own number
+The first plan was one number for all, where a code in the first message chose the business. We dropped it. Meta's documents describe one account per business, which the business may share with a partner; nothing in its terms allows one number for many, and a provider (Vonage) writes that it is forbidden. It is also simpler: the number that received a message says whose it is, and no customer can end up at the wrong business.
+
+## Checking that it is Meta
+Anyone can post to a public address. Meta signs each body with a secret that only we and Meta know. Three details matter:
+- **The raw bytes.** The same JSON written with other spaces has another signature, so we check before we parse.
+- **Constant time.** `hmac.compare_digest` takes equally long however many characters are right. An ordinary `==` stops at the first difference, and that time could be measured.
+- **Never more than 3 MB**, counted while reading. The length in the header may be a lie.
+
+Then we store the body and answer. Anything but 200 makes Meta try again for up to 7 days, so if our database is down, the answer is 503 and nothing is lost.
+
+## Who is it?
+Meta names a person by an id, by a phone number, or both. Someone with a username may have no phone for us, and the id changes when they change their number. The rules:
+
+1. **The id decides.** A known phone with another id is another person. Phone numbers are given to new owners.
+2. **Only Meta joins two ids**, with a system message that holds the old one and the new one. The old contact stays and points to the new one, so a message that was still on its way finds the right person.
+3. **A customer is linked only by a phone that Meta gave us.** A number in the text proves nothing: anyone could type yours.
+4. **Was the phone ever somebody else's?** Then the customer is only a suggestion (`link_state = 'confirm'`), and staff decide, in the inbox of a later phase. That is what `whatsapp_contact_phones` is for. After Sheena changes her number, nobody has her old one. But it is still in her customer's record, and its next owner would become "Sheena", with her bookings.
+
+## When nobody knows whether it was sent
+We ask Meta to send, and the connection breaks. Did it go out? For email we ask again with the same key, and the provider recognises it. Meta documents no such key, so asking again could mean two messages.
+
+Before each request we commit `sending`. After it:
+
+| What happened | Then |
+| --- | --- |
+| No connection at all, or Meta says "too fast", "busy", "token" | Certainly not sent: try again later |
+| Meta says no | `failed` |
+| No answer, half an answer, or the sender died | `unknown`: never again |
+
+How does `unknown` end? Our own message id travels along (`biz_opaque_callback_data`), and Meta puts it in every status about that message. So when "delivered" arrives, we recognise it, although we never learned Meta's id. If no status ever comes, the message stays `unknown`. We prefer a missing reply to a double one, and we never guess from the person or the time.
+
+## Statuses only move forward
+`queued < sending = unknown < accepted < sent < failed < delivered < read`
+
+Events can overtake each other. A late `sent` after `read` changes nothing. `failed` stands above `sent`, because Meta says so, but below `delivered`: if it arrived, it did not fail.
+
+## The reply, once
+At most once per conversation in 12 hours, decided under a lock in the transaction that stores the message. Twenty messages at once get one reply. It also stops two machines from answering each other for ever, and it limits the cost: Meta charges for replies after the first 1,000 a month.
+
+Meta allows such a reply only within 24 hours of the customer's last message. The sender checks that again at the last moment, along with everything else that may have changed.
+
+## Nothing personal in the logs
+Three places surprised us:
+- **Meta's message ids** (`wamid...`) contain the customer's phone number, in base64. We log our own ids only.
+- **Database errors** quote the row that did not fit. We log the type and the error code.
+- **The setup request** has the verify token in its address. The access log hides it.
+
+One test runs every path, the failures too, and searches all log lines for everything that must not be there.
+
+## Decisions to remember
+- **A message from before the number was assigned is ignored.** Otherwise a late one would land with the number's next business.
+- **One business's contacts change one at a time** (a lock per business). That is slower in theory, and two workers can never create one person twice.
+- **Raw events live 7 days, ignored ones 1 day.** They hold texts and phone numbers of people, in no business's care.
+- **`tenants.whatsapp_phone_id` is not used.** `whatsapp_numbers` replaced it before it ever was.
+- **`hide_input_in_errors`** in the settings: a missing setting used to be reported together with all the others, secrets included.
+
+## Known limits
+- It has run against a fake Meta only until someone follows SETUP.md 9m, part B.
+- If Meta sends no user id for either person, a recycled phone number cannot be noticed.
+- Two changes of number that arrive in the wrong order are not joined. The person then counts as new.
+- Nobody can confirm a suggested customer yet, and there is no screen for conversations.
+- Conversations are kept without a limit. The inbox phase decides how long.
+- PostgreSQL's own log can quote a row when a statement fails. On a server, set `log_error_verbosity = terse` and `log_min_error_statement = panic`.
+
+## Check yourself
+1. Why is the signature checked before the JSON is parsed?
+2. Sending timed out. Why not simply try again, as with email?
+3. A new person writes from a phone number that is in a customer's record. When is that customer linked, and when only suggested?
+4. `delivered` arrives for a message that is `unknown`. How do we know which message it is?
+5. Why must a message id of Meta's not be in the log?
+
+Answers: 1) It covers the exact bytes, and nobody but Meta should get our parser to work. 2) The first one may have arrived. Meta has no key that would recognise the second. 3) Linked if nobody else here ever had that phone and the customer is nobody else's; otherwise staff decide. 4) Our own id went along with it and comes back. 5) It contains the phone number, and base64 hides nothing.

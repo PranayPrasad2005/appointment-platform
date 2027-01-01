@@ -1,0 +1,12 @@
+<!DOCTYPE html>
+<html>
+<body style="font-family: sans-serif; line-height: 1.5;">
+  <p>Hello,</p>
+  <p>Meta refused the access token of a WhatsApp number. Nothing can be sent from it until the token is replaced. Messages that wait are still sent afterwards, if the customer wrote less than 24 hours before.</p>
+  <p>Time: $at<br>
+  Meta's error code: $code<br>
+  Number (our record, see <code>python -m app.whatsapp.numbers list</code>): $number_id</p>
+  <p>Create a new token in Meta's Business Settings, put it in <code>WHATSAPP_ACCESS_TOKEN</code> and restart the WhatsApp sender.</p>
+  <p>For the next hour, this number sends no further email about it.</p>
+</body>
+</html>

@@ -13,13 +13,17 @@ LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1"})
 
 DEV_JWT_SECRET = "dev-only-insecure-jwt-secret-change-me-0123456789"
 DEV_OPERATOR_EMAIL = "operator@localhost"
+META_API_URL = "https://graph.facebook.com"
 DEV_UNSUBSCRIBE_SECRET = "dev-only-insecure-unsubscribe-secret-0123456789"
 
 
 class Settings(BaseSettings):
     # SETTINGS_FILE names another file; empty means none. The tests set it to empty, for
     # themselves and every program they start, so a developer's .env cannot change a result.
-    model_config = SettingsConfigDict(env_file=os.environ.get("SETTINGS_FILE", ".env") or None, extra="ignore")
+    model_config = SettingsConfigDict(
+        env_file=os.environ.get("SETTINGS_FILE", ".env") or None, extra="ignore",
+        hide_input_in_errors=True,  # an error about one setting must not print the secrets of the others
+    )
 
     database_url: str = "postgresql+psycopg://app_user:app_password@localhost:5432/platform"
     migrate_database_url: str = "postgresql+psycopg://owner:owner_password@localhost:5432/platform"
@@ -59,6 +63,19 @@ class Settings(BaseSettings):
     # restart gives n8n time to poll. 0 reports at once.
     silence_alarm_grace_minutes: int = Field(default=20, ge=0)
 
+    # WhatsApp (app/whatsapp). Off by default: nothing below is needed then. Which number
+    # belongs to which business is in the database: python -m app.whatsapp.numbers
+    whatsapp_enabled: bool = False
+    # "console" prints messages (development), "meta" sends them, "test" keeps them in Redis.
+    whatsapp_provider: str = "console"
+    whatsapp_app_secret: str = ""  # Meta signs every webhook with it
+    whatsapp_verify_token: str = ""  # our own word, repeated by Meta when the webhook is set up
+    whatsapp_access_token: str = ""  # only for "meta"
+    whatsapp_api_version: str = "v27.0"
+    # Another address only in development and tests, and only on this machine: whoever is
+    # called here receives the access token.
+    whatsapp_api_url: str = META_API_URL
+
     @model_validator(mode="after")
     def _check(self) -> "Settings":
         if self.environment != "development" and self.jwt_secret == DEV_JWT_SECRET:
@@ -84,11 +101,34 @@ class Settings(BaseSettings):
             raise ValueError("EMAIL_PROVIDER=console only in development: emails would never be sent")
         if self.email_provider == "resend" and not self.resend_api_key:
             raise ValueError("RESEND_API_KEY must be set when EMAIL_PROVIDER=resend")
+        if self.whatsapp_enabled:
+            self._check_whatsapp()
         if self.cors_origins is None:
             self.cors_origins = ["http://localhost:3000"] if self.environment == "development" else []
         for origin in self.cors_origins:
             _check_origin(origin, self.environment)
         return self
+
+    def _check_whatsapp(self) -> None:
+        local = self.environment in ("development", "test")
+        if self.whatsapp_provider not in ("console", "meta", "test"):
+            raise ValueError("WHATSAPP_PROVIDER must be console or meta")
+        if self.whatsapp_provider == "console" and self.environment != "development":
+            raise ValueError("WHATSAPP_PROVIDER=console only in development: messages would never be sent")
+        if self.whatsapp_provider == "test" and not local:
+            raise ValueError("WHATSAPP_PROVIDER=test only in development and tests: messages would never be sent")
+        needed = {"WHATSAPP_APP_SECRET": self.whatsapp_app_secret, "WHATSAPP_VERIFY_TOKEN": self.whatsapp_verify_token}
+        if self.whatsapp_provider == "meta":
+            needed["WHATSAPP_ACCESS_TOKEN"] = self.whatsapp_access_token
+        missing = [name for name, value in needed.items() if not value]
+        if missing:
+            raise ValueError(f"WHATSAPP_ENABLED=true also needs {', '.join(missing)}")
+        if not re.fullmatch(r"v\d+\.\d+", self.whatsapp_api_version):
+            raise ValueError("WHATSAPP_API_VERSION must look like v27.0")
+        if self.whatsapp_api_url != META_API_URL:
+            parts = urlsplit(self.whatsapp_api_url)
+            if not local or parts.hostname not in LOOPBACK_HOSTS or self.whatsapp_api_url.endswith("/"):
+                raise ValueError("WHATSAPP_API_URL may be changed only in development, to this machine: it gets the token")
 
 
 def _check_origin(origin: str, environment: str) -> None:

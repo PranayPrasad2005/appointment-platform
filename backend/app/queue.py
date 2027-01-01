@@ -12,6 +12,7 @@ import redis
 from .config import settings
 
 EMAIL_QUEUE = "queue:email"
+WHATSAPP_QUEUE = "queue:whatsapp"
 
 _client: redis.Redis | None = None
 

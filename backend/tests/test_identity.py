@@ -199,6 +199,7 @@ NARROW_ROLES = {
             "cleanup_invitations",
             "cleanup_notification_log",
             "cleanup_outbox_events",
+            "cleanup_whatsapp_events",  # migration 0017
         },
     ),
     "automation": (  # migrations 0015 and 0016
@@ -214,6 +215,10 @@ NARROW_ROLES = {
             "automation_pending_alarms",
             "automation_alarm_queued",
         },
+    ),
+    "whatsapp_intake": (  # migration 0017
+        "whatsapp",
+        {"whatsapp_store_event", "whatsapp_claim_events", "whatsapp_finish_event", "whatsapp_tenant_for_number"},
     ),
 }
 
@@ -275,6 +280,14 @@ def test_publisher_and_cleanup_functions_follow_the_definer_rules(owner_engine, 
         ("automation", "INSERT INTO automated_messages DEFAULT VALUES"),
         ("automation", "UPDATE bookings SET status = 'completed'"),
         ("automation", "UPDATE service_credentials SET revoked_at = NULL"),
+        ("maintenance", "SELECT body FROM whatsapp_events"),
+        ("whatsapp_intake", "SELECT id FROM whatsapp_contacts"),
+        ("whatsapp_intake", "SELECT id FROM conversations"),
+        ("whatsapp_intake", "SELECT id FROM messages"),
+        ("whatsapp_intake", "SELECT name FROM tenants"),
+        ("whatsapp_intake", "SELECT id FROM customers"),
+        ("whatsapp_intake", "UPDATE whatsapp_numbers SET released_at = now()"),
+        ("whatsapp_intake", "DELETE FROM whatsapp_events"),
     ],
 )
 def test_publisher_and_cleanup_roles_reach_nothing_else(owner_engine, role, sql):

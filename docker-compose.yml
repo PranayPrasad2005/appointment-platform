@@ -45,6 +45,35 @@ services:
       postgres: {condition: service_healthy}
       redis: {condition: service_started}
     restart: unless-stopped
+  # WhatsApp, off by default: docker compose --profile whatsapp up -d (and WHATSAPP_ENABLED=true).
+  # The webhook is the one port a tunnel or the reverse proxy may forward to the internet.
+  whatsapp-webhook:
+    build: ./backend
+    profiles: [whatsapp]
+    command: ["uvicorn", "app.whatsapp_main:app", "--host", "0.0.0.0", "--port", "8002"]
+    env_file: .env
+    depends_on:
+      postgres: {condition: service_healthy}
+    ports: ["127.0.0.1:8002:8002"]
+    restart: unless-stopped
+  whatsapp-intake:
+    build: ./backend
+    profiles: [whatsapp]
+    command: ["python", "-m", "app.whatsapp.intake"]
+    env_file: .env
+    depends_on:
+      postgres: {condition: service_healthy}
+    restart: unless-stopped
+  # One at a time: it holds a Redis lock.
+  whatsapp-sender:
+    build: ./backend
+    profiles: [whatsapp]
+    command: ["python", "-m", "app.whatsapp.sender"]
+    env_file: .env
+    depends_on:
+      postgres: {condition: service_healthy}
+      redis: {condition: service_started}
+    restart: unless-stopped
   # What n8n calls. No "ports", on purpose: only containers on this network can reach
   # it, as http://internal-api:8001. See "Keeping the internal API internal" in SETUP.md.
   internal-api:

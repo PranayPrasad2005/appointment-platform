@@ -153,3 +153,12 @@ def team(api, owner_engine, make_tenant, make_user, add_member, email_jobs):
     from team_helpers import Team
 
     return Team(api, owner_engine, make_tenant, make_user, add_member, email_jobs)
+
+
+@pytest.fixture()
+def world(owner_engine, app_engine, make_tenant, monkeypatch):
+    """WhatsApp switched on, with a fake Meta to talk to."""
+    from whatsapp_helpers import open_world
+
+    with open_world(owner_engine, make_tenant, monkeypatch) as w:
+        yield w

@@ -1,4 +1,4 @@
-# Setup on your own machine (Phases 1, 2, 3a, 3b steps 1 to 6, and 4)
+# Setup on your own machine (Phases 1, 2, 3a, 3b steps 1 to 6, 4, and 5a)
 
 Goal: run PostgreSQL and Redis in Docker, run the API and the email worker on your computer, try signup, login and password reset, set up a business and take a booking through the public booking API, run the Cadenor web app and set the business up in its dashboard, and run the tests.
 
@@ -1023,6 +1023,144 @@ Common error: an email or `/docs` still shows the earlier name. That program sti
 
 **On a server, before you deploy a change to an email's text:** wait until the email queue is empty. An email that is retried after the change has another body under the same key, and Resend refuses that.
 
+## 9m. WhatsApp: receive and answer (Phase 5a)
+Someone writes to a business's WhatsApp number, and the business answers with its booking link. Part A plays Meta on your own computer and needs no account. Part B uses Meta's free test number.
+
+WhatsApp is off by default. If you skip this section, everything else works as before; you only need steps 1 and 2 once.
+
+### Part A: without Meta
+**1. The new role.** In the project folder:
+```
+Get-Content infra\postgres\roles.sql | docker compose exec -T postgres psql -U owner -d platform -v ON_ERROR_STOP=1
+```
+Expected: `DO`.
+
+**2. The migration.** Stop the API, the workers and the publisher (Ctrl+C) first:
+```
+cd backend
+.venv\Scripts\Activate.ps1
+alembic upgrade head
+```
+Expected: `Running upgrade 0016 -> 0017`.
+
+**3. Settings.** This makes two random words and writes them to `backend\.env`, which Git ignores:
+```
+$app = python -c "import secrets; print(secrets.token_hex(16))"
+$verify = python -c "import secrets; print(secrets.token_hex(16))"
+Add-Content -Encoding ascii .env "`r`nWHATSAPP_ENABLED=true`r`nWHATSAPP_PROVIDER=test`r`nWHATSAPP_APP_SECRET=$app`r`nWHATSAPP_VERIFY_TOKEN=$verify"
+```
+`test` keeps every reply in Redis for an hour. `console` prints it in the sender's terminal instead. Both send nothing.
+
+**4. Give a business the number.** You need its slug, the last part of its booking page's address (`/book/<slug>`). Any digits will do as the number's id for now:
+```
+python -m app.whatsapp.numbers assign <slug> 106540352242922
+python -m app.whatsapp.numbers list
+```
+Expected: `106540352242922 now belongs to <slug>`, then one line that says `active`.
+
+**5. Start the programs**, each in its own terminal (`cd backend`, then `.venv\Scripts\Activate.ps1`). The publisher (7b) must run too.
+```
+uvicorn app.whatsapp_main:app --host 127.0.0.1 --port 8002
+python -m app.whatsapp.intake
+python -m app.whatsapp.sender
+```
+Expected: `Uvicorn running on http://127.0.0.1:8002`, `WhatsApp intake started`, `WhatsApp sender started with provider test`.
+
+**6. Be a customer:**
+```
+python -m app.whatsapp.simulate message "Hello, are you open on Sunday?"
+python -m app.whatsapp.simulate outbox
+```
+Expected: `webhook answered 200`. A few seconds later the outbox shows the reply with its id: `Hello, this is <business>. You can book an appointment here: ...`. The terminals show ids only, never the text or the phone number.
+
+**7. Say what became of it**, with the id from the outbox:
+```
+python -m app.whatsapp.simulate status <id> read
+python -m app.whatsapp.simulate status <id> delivered
+```
+Expected in the intake terminal: `accepted -> read`. The second call changes nothing, because a status never moves back.
+
+**8. Things to try:**
+- Send a second message. It is stored, but there is no second reply for 12 hours.
+- `python -m app.whatsapp.simulate message "Hi" --no-phone --user-id IN.1`: someone with a username, whose number Meta does not tell us.
+- Look at what was stored:
+```
+docker compose exec -T postgres psql -U owner -d platform -c "SELECT direction, type, status, error, body FROM messages ORDER BY created_at"
+```
+
+### Part B: Meta's test number
+Meta's menus change. These names are from its [get-started page](https://developers.facebook.com/documentation/business-messaging/whatsapp/get-started), read on 2027-01-01.
+
+**1. The app.** At https://developers.facebook.com/apps choose **Create App**, then the use case **Connect with customers through WhatsApp**, and a business portfolio. Meta makes a test account and a test number for you.
+
+**2. Your phone.** On **API Setup**, choose the test number under **From**, and add your own number under **To**. The test number writes only to numbers on this list.
+
+**3. Settings.** Open `backend\.env` in an editor (so that the secrets do not stay in the PowerShell history) and change:
+```
+WHATSAPP_PROVIDER=meta
+WHATSAPP_APP_SECRET=<App settings, Basic, App secret>
+WHATSAPP_ACCESS_TOKEN=<API Setup, Generate access token>
+```
+Meta says only that this temporary token "expires quickly". For more than a try, make a system user's token (step 5 of Meta's page), with `whatsapp_business_messaging` and `whatsapp_business_management`.
+
+**4. The number.** Copy the **Phone number ID** (not the phone number) from API Setup:
+```
+python -m app.whatsapp.numbers release 106540352242922
+python -m app.whatsapp.numbers assign <slug> <phone number ID>
+```
+Only one number can be active, because there is one token. Restart the three programs of part A, step 5. Expected from the sender: `started with provider meta`.
+
+**5. The tunnel.** Meta needs a public https address. [Quick Tunnels](https://developers.cloudflare.com/cloudflare-one/networks/connectors/cloudflare-tunnel/do-more-with-tunnels/trycloudflare/) give one for a while, without an account:
+```
+winget install --id Cloudflare.cloudflared
+cloudflared tunnel --url http://localhost:8002
+```
+Open a new terminal after the installation. Expected: an address like `https://some-words.trycloudflare.com`. It forwards port 8002 and nothing else. **Never** start a tunnel for 8000, 8001, 5678, 5432 or 6379.
+
+**6. Check what the world can see:**
+```
+$t = "https://some-words.trycloudflare.com"
+curl.exe -s -o NUL -w "%{http_code}`n" "$t/docs"
+curl.exe -s -o NUL -w "%{http_code}`n" "$t/internal/automation/due/reminder"
+curl.exe -s -o NUL -w "%{http_code}`n" -X POST -d "{}" "$t/webhooks/whatsapp"
+curl.exe -s "$t/health"
+```
+Expected: `404`, `404`, `401` (no signature) and `{"status":"ok"}`.
+
+**7. Connect the webhook.** In the App Dashboard, WhatsApp, **Configuration**: the callback URL is `https://some-words.trycloudflare.com/webhooks/whatsapp`, the verify token is the value of `WHATSAPP_VERIFY_TOKEN`. Save, then subscribe to the field **messages**. Expected in the webhook terminal: a `GET ... 200`, with `hub.verify_token=[hidden]`.
+
+**8. Write to the test number** from your phone. Expected: the reply arrives within seconds, and the intake terminal shows `accepted -> sent`, then `-> delivered` and `-> read`.
+
+**9. One thing to confirm for us.** Meta's reference for sending does not list the field that carries our own message id, only its changelog and its page about statuses do. After step 8, this must show your message's id, not an empty line:
+```
+docker compose exec -T postgres psql -U owner -d platform -tAc "SELECT substring(convert_from(body, 'UTF8') FROM 'biz_opaque_callback_data[^,}]*') FROM whatsapp_events WHERE convert_from(body, 'UTF8') LIKE '%statuses%' ORDER BY received_at DESC LIMIT 1"
+```
+If it is empty, a reply that timed out could not be settled. Tell us before going further.
+
+**10. Afterwards:** stop the tunnel (Ctrl+C) and set `WHATSAPP_ENABLED=false`. A new tunnel has a new address, which you enter in step 7 again.
+
+**In Docker instead:** put the settings in the project folder's `.env`, then `docker compose --profile whatsapp up -d --build`, and the command as `docker compose run --rm api python -m app.whatsapp.numbers list`.
+
+**Before real customers:** a payment method, and an account billed in INR for a business in India (design.md, "WhatsApp messaging"). Since October 2026 each number has 1,000 free replies a month; Meta does not deliver more without a payment method.
+
+| Symptom | Cause and fix |
+| --- | --- |
+| `role whatsapp_intake is missing` | Part A, step 1 |
+| `WhatsApp is off: set WHATSAPP_ENABLED=true` | Part A, step 3; start the program from `backend`, where `.env` is |
+| `WHATSAPP_ENABLED=true also needs ...` | The settings it names are empty |
+| `webhook answered 401`, or Meta's events get a 401 | `WHATSAPP_APP_SECRET` differs. Restart the webhook app after a change |
+| Meta: the callback URL could not be validated | The tunnel or the webhook app is not running, or the verify tokens differ |
+| The event is stored, but `ignored` | The phone number ID is not assigned (`numbers list`); Meta's "Test" button sends a made-up one |
+| No event arrives when you write | The field **messages** is not subscribed, or the app is in **Dev** mode: Meta says that "some webhooks" are not sent then |
+| The message is stored, but there is no reply | One reply in 12 hours; the booking page is switched off; the publisher or the sender is not running |
+| `error 131030` | Your phone is not on the **To** list (part B, step 2) |
+| `Meta refuses the access token`, and an email to the operator | The token expired: put a new one in `.env` and restart the sender. Waiting replies go out if the customer wrote less than 24 hours ago |
+| `error 131047` or `window closed` | More than 24 hours since the customer's last message |
+| Status `unknown` | Meta's answer got lost. It is not sent again; the status webhook settles it |
+| `another WhatsApp sender is already running` | One at a time. After a crash, wait 30 seconds |
+
+**Checks:** `pytest -q tests/test_whatsapp_webhook.py tests/test_whatsapp_intake.py tests/test_whatsapp_sending.py tests/test_whatsapp_isolation.py` in `backend`.
+
 ## 10. Run everything in Docker instead
 First make `infra\n8n\.env` as in 9k, step 3. Then:
 ```
@@ -1107,6 +1245,24 @@ curl.exe -s -o NUL -w "%{http_code}`n" https://api.cadenor.in/internal/automatio
 (Test-NetConnection api.cadenor.in -Port 8001 -WarningAction SilentlyContinue).TcpTestSucceeded
 ```
 Expected: `404` and `False`. A `401` means the proxy forwards to the internal API: fix that before anything else.
+
+**The WhatsApp webhook on a server.** It gets a name of its own, and the proxy forwards that one path:
+```
+https://hooks.cadenor.in {
+	log {
+		output file /var/log/caddy/hooks.log
+		format filter {
+			request>uri query {
+				replace hub.verify_token hidden
+			}
+		}
+	}
+	handle /webhooks/whatsapp {
+		reverse_proxy whatsapp-webhook:8002
+	}
+	respond 404
+}
+```
 
 **The n8n editor on a server.** Whoever controls the editor can send emails for every business. It listens on the server's own `127.0.0.1:5678` only: never put it into the Caddyfile, and never change `ports` of `n8n-editor`. Reach it through an SSH tunnel from your computer:
 ```

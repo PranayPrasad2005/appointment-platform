@@ -91,7 +91,10 @@ Every business-owned row carries a `tenant_id`, and PostgreSQL row-level securit
 
 | Table | Purpose | Key columns and rules |
 | --- | --- | --- |
-| tenants | One row per business | name, slug, timezone, plan, whatsapp\_phone\_id |
+| tenants | One row per business | name, slug, timezone, plan (whatsapp\_phone\_id is unused, see whatsapp\_numbers) |
+| whatsapp\_numbers | Which WhatsApp number is whose | tenant\_id (required), phone\_number\_id (one active row), assigned\_at, released\_at |
+| whatsapp\_contacts, whatsapp\_contact\_phones | WhatsApp users as one business knows them, and every phone they had | user\_id, phone, customer\_id, link\_state (none, linked, confirm) |
+| whatsapp\_events | Raw webhooks; no tenant yet, no access for the app | body, status; deleted after 7 days |
 | users | Staff and owners | email (unique per tenant), password\_hash, role, email\_verified\_at |
 | customers | A business's clients | tenant\_id, name, phone (E.164), email, consent flags |
 | services | What can be booked | duration, price, buffer time, active |
@@ -209,16 +212,21 @@ The platform uses the official WhatsApp Business Platform (Cloud API). Unofficia
 
 **Inbound flow**
 
-1. WhatsApp posts a webhook to the API.
-2. The API verifies the `X-Hub-Signature-256` header against the raw request body, then returns 200 quickly.
-3. It stores the raw event, checks the idempotency key (the provider message id), and enqueues a processing job.
-4. A worker maps the sending number to a tenant and customer, stores the message, and passes it to the agent or to a human inbox.
+1. WhatsApp posts a webhook to a small app of its own (`whatsapp_main.py`), the only port that a tunnel or the proxy exposes for it.
+2. It limits the size (3 MB), verifies the `X-Hub-Signature-256` header against the raw request body, stores the raw event and returns 200.
+3. An intake worker claims the event. The receiving number (`phone_number_id`) decides the tenant; from there on row-level security applies. An event for an unknown number is ignored and deleted after a day, other raw events after 7 days.
+4. It finds or creates the contact, links a customer if that is safe, and stores the message once per provider message id. Phase 5a answers with a fixed reply; later the message goes to the agent or to a human inbox.
+
+**Who is writing.** Meta identifies a person by a business-scoped user id, a phone number, or both. The phone may be missing (usernames), and the id changes with the phone number. Contacts are tenant-scoped, because the id belongs to the portfolio of the business's number. A customer is linked only through a phone that Meta supplied. If that phone was ever seen under another user id, or the customer is linked to someone else, staff must confirm the link.
 
 **Outbound flow**
 
 - Messages go through a worker with rate limiting and retries, never directly from a request handler.
 - Delivery and read receipts arrive as webhooks and update the `messages.status` column.
-- Failed sends are retried only for transient errors; permanent errors (invalid number, opted out) are recorded and surfaced.
+- Failed sends are retried only if the message was certainly not sent (no connection, rate limits, a rejected token), and only while the window is open. Permanent errors are recorded and surfaced.
+- A timeout may mean that it was sent, and Meta documents no idempotency key. Such a message becomes `unknown` and is never sent again. Our own id goes along as `biz_opaque_callback_data`, so the status webhook settles it.
+- A status never moves back: `sent < failed < delivered < read`.
+- A rejected access token (error 190) sends the operator an email, at most once an hour per number.
 
 **Platform rules that shape the design**
 
@@ -230,7 +238,24 @@ The platform uses the official WhatsApp Business Platform (Cloud API). Unofficia
 | Pricing is per message category | Log the category of each send for cost reports |
 | Quality rating affects sending limits | Monitor blocks and reports; throttle campaigns that hurt quality |
 
-**Multi-tenant numbers.** Version 1 uses one platform-owned business number with customers identified by the business they contact (a booking link or keyword). Phase 2 lets each tenant connect its own number through WhatsApp Embedded Signup, which needs Meta app review and Tech Provider status. Plan the schema for both (`tenants.whatsapp_phone_id` is nullable).
+**One number per business.** Every WhatsApp number belongs to exactly one tenant (`whatsapp_numbers`, `tenant_id` required). Version 1 was planned with one platform-owned number for all businesses, told apart by a code in the first message. That was dropped on 2027-01-02, before it was built:
+
+- Meta's documents describe the opposite. "A WhatsApp account or a Messaging account must belong to only one business portfolio", and a business shares its account with a partner ([WhatsApp accounts](https://developers.facebook.com/documentation/business-messaging/whatsapp/whatsapp-business-accounts)).
+- We found nothing in Meta's terms that allows one number to serve many businesses. The [platform terms](https://www.facebook.com/legal/Meta-Terms-for-WhatsApp-Business-Platform) forbid renting the platform to third parties (4.1c), and the [messaging policy](https://whatsappbusiness.com/policy/) forbids speaking in the voice of another business without permission.
+- Vonage, a provider, states that numbers cannot be shared between businesses ("WhatsApp One WABA Policy Enforcement", January 2024).
+
+**Connecting a number.** In Phase 5a the operator assigns a number with a command, and only Meta's test number is connected, with its token from the environment. Before launch, businesses connect their own number through WhatsApp Embedded Signup, which needs Meta app review and Tech Provider status. Each number then has its own token, encrypted, under row-level security (`app/whatsapp/credentials.py` is the place for it).
+
+**Billing.** The account must be billed in INR. Since 2027-01-01 Meta does "no longer deliver the messages of non-INR Messaging accounts of eligible customers" in India. It also needs a payment method: without one, Meta stops delivering replies after the free ones.
+
+**Prices** (Meta's [pricing page](https://developers.facebook.com/documentation/business-messaging/whatsapp/pricing) and the rate files linked there, read 2027-01-01; Meta may change them every quarter). Meta charges per delivered message. Since 2026-10-01 free-form replies ("service") are no longer free: each number has 1,000 a month, then each one costs.
+
+| To a phone in India, per message | Service | Utility | Authentication | Marketing |
+| --- | --- | --- | --- | --- |
+| Account in INR | ₹0.115 | ₹0.115 | ₹0.115 | ₹0.8631 |
+| Account in USD | $0.0012 | $0.0012 | $0.0012 | $0.0090 |
+
+A number that sends 3,000 replies a month costs 2,000 x ₹0.115 = ₹230. An agent that answers in several short messages (Phase 6) pays for each of them.
 
 ## WhatsApp voice calling agent
 
@@ -352,7 +377,7 @@ The platform stores customers' phone numbers, names, appointment details and con
 | --- | --- |
 | n8n down | Bookings, login and recovery continue; the operator gets an email after 30 to 60 minutes; reminders catch up from the due lists |
 | Email provider down | Jobs retry; recovery emails delayed, not lost; alert after repeated failures |
-| WhatsApp API errors | Retry transient errors; surface permanent ones to staff |
+| WhatsApp API errors | Retry what was certainly not sent; a timeout becomes `unknown` and is settled by the status webhook; surface permanent errors to staff |
 | Language model slow or down | Fall back to a simpler reply and offer handoff; voice calls say so and take a message |
 | Redis restart | Persisted queue resumes; in-flight jobs retry thanks to idempotency |
 | Database failover | Application reconnects; writes retry; recovery tested on a schedule |
@@ -447,6 +472,7 @@ The biggest risks are outside your code: WhatsApp eligibility and policy, and th
 
 | Risk | Why it matters | Mitigation |
 | --- | --- | --- |
+| WhatsApp numbers per business | Embedded Signup needs app review and Tech Provider status, which take time outside our control | Apply early; it is a gate for launch |
 | WhatsApp calling eligibility | Calling needs a Cloud API number with a high enough messaging limit, which a new number may not have | Start the business verification and messaging quality work in phase 5; build voice last |
 | Message template approval and quality rating | Rejected templates or low quality ratings limit sending | Write templates early, get explicit consent, monitor blocks |
 | Voice response delay | Slow replies make callers hang up | Measure from the first prototype; keep replies short; choose providers by measured delay |
@@ -462,11 +488,12 @@ The biggest risks are outside your code: WhatsApp eligibility and policy, and th
 
 - [ ] Is the appointment platform the product, or is there a different domain in mind?
 - [ ] Which country are the first customers in? It decides WhatsApp pricing, calling availability and the applicable data-protection law.
-- [ ] Can you get a WhatsApp business number and complete business verification?
+- [ ] Can you complete Meta's business verification, app review and Tech Provider enrolment? Every business then connects its own number.
 - [ ] How many hours a week can you put into this? It sets the phase dates.
 - [ ] What monthly budget is available for hosting and provider usage?
 - [ ] Which speech and language providers will you test first?
 
 **Sources**
 
+- Meta's pages on webhooks, messages, user ids, limits and prices, all under [WhatsApp Business Platform](https://developers.facebook.com/documentation/business-messaging/whatsapp/overview), read 2027-01-01. Adding `.md` to a page's address gives its plain text.
 - [Cloud API Calling, Meta for Developers](https://developers.facebook.com/documentation/business-messaging/whatsapp/calling), a stored copy retrieved 2026-10-27. Check the live page for current limits before building.

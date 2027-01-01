@@ -11,6 +11,7 @@ Done so far:
 - **Phase 4a (events and booking emails):** outbox publisher, confirmation and cancellation emails, owner notices, daily cleanup.
 - **Phase 4b-1 (automation backend):** reminders, review requests, missed-visit emails and daily summaries, asked for through an internal API; one-click unsubscribe.
 - **Phase 4b-2 (n8n):** n8n in Docker asks for those emails every few minutes, on a network that reaches only the internal API; emails to the operator when a workflow fails or n8n goes quiet.
+- **Phase 5a (WhatsApp connection):** a webhook of its own receives messages through Meta's Cloud API, and the business answers with its booking link. One number per business; off by default. No AI, templates or inbox yet.
 
 ## Run locally
     docker compose up -d postgres redis

@@ -1,13 +1,14 @@
-"""Keep unsubscribe tokens out of uvicorn's access log.
+"""Keep tokens in query strings out of uvicorn's access log.
 
 One-click unsubscribing puts its token in the query string (?t=...), because the
 mail provider posts to exactly the URL in the header. uvicorn logs the path with
 its query, so a filter on its access logger blanks the value first.
+Meta does the same with the verify token when a WhatsApp webhook is set up.
 """
 import logging
 import re
 
-_TOKEN = re.compile(r"([?&]t=)[^&\s]*")
+_TOKEN = re.compile(r"([?&](?:t|hub\.verify_token)=)[^&\s]*")
 
 
 class HideTokens(logging.Filter):

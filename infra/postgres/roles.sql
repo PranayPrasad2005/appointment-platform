@@ -32,4 +32,9 @@ BEGIN
   IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'automation') THEN
     CREATE ROLE automation NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
   END IF;
+  -- Owns the WhatsApp webhook's functions (migration 0017): raw events, which belong to no
+  -- business yet, and the business behind a receiving number. Reads no contact or message.
+  IF NOT EXISTS (SELECT FROM pg_roles WHERE rolname = 'whatsapp_intake') THEN
+    CREATE ROLE whatsapp_intake NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
+  END IF;
 END $$;

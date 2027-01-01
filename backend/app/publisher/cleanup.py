@@ -9,8 +9,9 @@
 | notification_log                      | 90 days after the email was queued               |
 | outbox_events (with their deliveries) | after 30 days; 90 if one is dead; never while    |
 |                                       | one is still pending                             |
+| whatsapp_events (raw webhooks)        | after 7 days; ignored ones after 1 day           |
 
-The periods live in the cleanup_* functions (migration 0014), not here: this
+The periods live in the cleanup_* functions (migrations 0014 and 0017), not here: this
 code can decide when to clean, but cannot delete anything newer. Changing a
 period is a migration.
 
@@ -26,7 +27,7 @@ from ..queue import redis_client
 
 log = logging.getLogger(__name__)
 
-TABLES = ("idempotency_keys", "booking_links", "invitations", "notification_log", "outbox_events")
+TABLES = ("idempotency_keys", "booking_links", "invitations", "notification_log", "outbox_events", "whatsapp_events")
 BATCH = 1000  # rows per transaction, so no lock is held for long
 KEY = "publisher:cleanup"
 EVERY = 24 * 3600

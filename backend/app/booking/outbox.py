@@ -23,6 +23,8 @@ MEMBER_JOINED = "member.joined"
 MEMBER_REMOVED = "member.removed"  # payload "reason": removed or left
 # n8n asked for an automated message and it was accepted (app/automation). aggregate_id is the message.
 MESSAGE_REQUESTED = "message.requested"
+# A WhatsApp message waits to be sent (app/whatsapp). aggregate_id is the message.
+WHATSAPP_QUEUED = "whatsapp.message_queued"
 STATUS_EVENTS = {"completed": BOOKING_COMPLETED, "no_show": BOOKING_NO_SHOW}
 
 
@@ -31,12 +33,15 @@ STATUS_EVENTS = {"completed": BOOKING_COMPLETED, "no_show": BOOKING_NO_SHOW}
 EMAIL_CUSTOMER = "email.customer"
 EMAIL_OWNERS = "email.owners"
 EMAIL_AUTOMATION = "email.automation"
+WHATSAPP_SEND = "whatsapp.send"
 
 
 def targets_for(event_type: str, payload: dict) -> list[str]:
     """Customers hear about every booking made or cancelled; owners about online activity."""
     if event_type == MESSAGE_REQUESTED:
         return [EMAIL_AUTOMATION]
+    if event_type == WHATSAPP_QUEUED:
+        return [WHATSAPP_SEND]
     if event_type not in (BOOKING_CREATED, BOOKING_CANCELLED):
         return []
     online = payload["source"] == "web" or payload["cancelled_by"] == "customer"

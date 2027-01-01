@@ -14,7 +14,7 @@ from ..automation import service as automation
 from ..booking import emails, outbox
 from ..db import tenant_session
 from ..email.jobs import AUTOMATION_EMAIL, BOOKING_EMAIL
-from ..queue import EMAIL_QUEUE, enqueue_all
+from ..queue import EMAIL_QUEUE, WHATSAPP_QUEUE, enqueue_all
 
 
 @dataclass(frozen=True)
@@ -58,8 +58,16 @@ def email_automation(delivery: Delivery) -> None:
     enqueue_all(EMAIL_QUEUE, AUTOMATION_EMAIL, [(r.id, r.payload()) for r in requests])
 
 
+def whatsapp_send(delivery: Delivery) -> None:
+    """A queued WhatsApp message (aggregate_id), which is also the job's id. The sender looks at the
+    message's own status, so a second job for it does nothing."""
+    job = (delivery.aggregate_id, {"tenant_id": str(delivery.tenant_id)})
+    enqueue_all(WHATSAPP_QUEUE, "whatsapp_message", [job])
+
+
 TARGETS: dict[str, Callable[[Delivery], None]] = {
     outbox.EMAIL_CUSTOMER: email_customer,
     outbox.EMAIL_OWNERS: email_owners,
     outbox.EMAIL_AUTOMATION: email_automation,
+    outbox.WHATSAPP_SEND: whatsapp_send,
 }

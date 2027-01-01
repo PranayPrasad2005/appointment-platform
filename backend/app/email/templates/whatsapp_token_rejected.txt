@@ -1,0 +1,13 @@
+Subject: WhatsApp refuses the access token
+
+Hello,
+
+Meta refused the access token of a WhatsApp number. Nothing can be sent from it until the token is replaced. Messages that wait are still sent afterwards, if the customer wrote less than 24 hours before.
+
+Time: $at
+Meta's error code: $code
+Number (our record, see `python -m app.whatsapp.numbers list`): $number_id
+
+Create a new token in Meta's Business Settings, put it in WHATSAPP_ACCESS_TOKEN and restart the WhatsApp sender.
+
+For the next hour, this number sends no further email about it.
